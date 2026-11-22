@@ -61,10 +61,6 @@ private struct HelpPopoverCard: View {
 
     var body: some View {
         card
-            .background {
-                AtmosphericBackground(style: .full)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: GlassTokens.cardRadius, style: .continuous))
             .onGlassShell()
             .background {
                 textColumn
@@ -79,7 +75,11 @@ private struct HelpPopoverCard: View {
             }
             .presentationCompactAdaptation(.popover)
             .presentationCornerRadius(GlassTokens.cardRadius)
-            .presentationBackground(.clear)
+            // The popover already clips to this radius. A second continuous
+            // clip on the card cuts the corners and the screen behind shows through.
+            .presentationBackground {
+                AtmosphericBackground(style: .full)
+            }
             .onPreferenceChange(HelpPopoverWidthKey.self) { newWidth in
                 guard newWidth > 1, abs(newWidth - naturalWidth) > 0.5 else { return }
                 naturalWidth = newWidth
@@ -122,7 +122,7 @@ private struct HelpPopoverCard: View {
             Text(title)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.trailing, GlassTokens.toolbarControlCircleSide + 8)
+                .padding(.trailing, Self.dismissSide + Self.dismissPad)
             Text(message)
                 .font(.body)
                 .multilineTextAlignment(.leading)
@@ -131,10 +131,15 @@ private struct HelpPopoverCard: View {
         .padding(16)
     }
 
+    /// Compact close. Toolbar circles stay 44pt; this card is a short note.
+    /// Inset is real padding. A 1pt offset sits on the corner and does not read.
+    private static let dismissSide: CGFloat = 28
+    private static let dismissPad: CGFloat = 12
+
     private var dismissButton: some View {
-        GlassToolbarCircleButton(systemName: "xmark", action: onDismiss)
+        GlassToolbarCircleButton(systemName: "xmark", side: Self.dismissSide, action: onDismiss)
             .accessibilityLabel(L10n.actionClose)
-            .padding(8)
+            .padding(Self.dismissPad)
     }
 
     /// Stay on screen: status bar, popover arrow, and a margin.

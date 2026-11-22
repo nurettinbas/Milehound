@@ -66,14 +66,16 @@ struct GlassDisclosureChevron: View {
 ///   on form/list screens and Trip/Travel detail nav items.
 /// - `frozen`: 36pt solid circle. Compact map chip if needed.
 /// - `frozenControl`: 44pt solid circle if Reduce Transparency / frozen sampling is required.
+/// - `bare`: glyph only. The parent draws the circle (`glassCircleChrome(side:)`).
 enum GlassToolbarSampling {
     case system
     case frozen
     case frozenControl
+    case bare
 
     fileprivate var frozenCircleSide: CGFloat? {
         switch self {
-        case .system: nil
+        case .system, .bare: nil
         case .frozen: GlassTokens.toolbarFrozenCircleSide
         case .frozenControl: GlassTokens.toolbarControlCircleSide
         }
@@ -205,22 +207,40 @@ private extension EnvironmentValues {
     }
 }
 
-/// Overlay toolbar circle (44pt). Year recap Share/Close, Stats collapse.
+/// Overlay toolbar circle. Year recap Share/Close and Stats collapse stay 44pt.
+/// A smaller `side` (help popover Close) skips the 44pt toolbar hit fill.
 /// Liquid Glass — not the opaque frozen plate.
 struct GlassNavCircleIcon: View {
     let systemName: String
     var isLoading: Bool = false
     var frozen: Bool = false
     var pointSize: CGFloat? = nil
+    var side: CGFloat = GlassTokens.toolbarControlCircleSide
+
+    private var usesToolbarHit: Bool {
+        side == GlassTokens.toolbarControlCircleSide
+    }
 
     var body: some View {
-        GlassToolbarSymbol(systemName: systemName, isLoading: isLoading, pointSize: pointSize)
-            .glassCircleChrome(frozen: frozen)
-            .contentShape(Circle())
+        GlassToolbarSymbol(
+            systemName: systemName,
+            isLoading: isLoading,
+            sampling: usesToolbarHit ? .system : .bare,
+            pointSize: pointSize ?? compactPointSize
+        )
+        .glassCircleChrome(side: side, frozen: frozen)
+        .contentShape(Circle())
+    }
+
+    /// Body weight in a 44pt circle is ~17pt. Keep that ratio when the circle shrinks.
+    private var compactPointSize: CGFloat? {
+        guard !usesToolbarHit else { return nil }
+        return (side * 0.39).rounded()
     }
 }
 
-/// 44pt Liquid Glass circle whose **entire** chrome is the control — not the glyph.
+/// Liquid Glass circle whose **entire** chrome is the control — not the glyph.
+/// `side` defaults to 44pt. A smaller side is for in-card controls (help popover Close).
 /// Toolbar items that use this must hide the system shared platter
 /// (`hideSharedToolbarBackgroundIfAvailable`) so MapKit cannot steal taps
 /// in the glass that iOS draws outside the SwiftUI icon.
@@ -228,11 +248,17 @@ struct GlassToolbarCircleButton: View {
     let systemName: String
     var isLoading: Bool = false
     var frozen: Bool = false
+    var side: CGFloat = GlassTokens.toolbarControlCircleSide
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            GlassNavCircleIcon(systemName: systemName, isLoading: isLoading, frozen: frozen)
+            GlassNavCircleIcon(
+                systemName: systemName,
+                isLoading: isLoading,
+                frozen: frozen,
+                side: side
+            )
         }
         .buttonStyle(.glassPlainHit)
         .contentShape(Circle())
