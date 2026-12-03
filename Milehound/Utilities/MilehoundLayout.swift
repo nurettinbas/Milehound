@@ -137,6 +137,20 @@ struct MilehoundLayoutSnapshot: Equatable, Sendable {
         }
     }
 
+    /// The trip card rests on the bottom of a full-screen map and can be pulled up
+    /// to the navigation bar. Split, stacked and side-panel layouts already give the
+    /// details a whole pane, so they keep a fixed layout.
+    var tripDetailSupportsPanelDetents: Bool {
+        switch tripDetailStyle {
+        case .overlay:
+            return true
+        case .floatingPanel:
+            return layoutClass == .phoneLandscape
+        case .split, .stacked:
+            return false
+        }
+    }
+
     var recordingCardArrangement: RecordingCardArrangement {
         if isPhoneBook { return .pane }
         switch layoutClass {

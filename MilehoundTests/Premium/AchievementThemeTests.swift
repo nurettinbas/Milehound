@@ -12,12 +12,45 @@ final class AchievementThemeTests: XCTestCase {
     }
 
     func testListOrderPutsUnlockedFirst() {
+        let now = Date()
         let lockedFirst = AchievementDisplay(id: .firstTrip, currentValue: 0, unlockedAt: nil, needsCelebration: false)
-        let unlockedLate = AchievementDisplay(id: .routesRegular, currentValue: 10, unlockedAt: Date(), needsCelebration: false)
-        let unlockedEarly = AchievementDisplay(id: .distance100, currentValue: 100_000, unlockedAt: Date(), needsCelebration: false)
+        let unlockedLate = AchievementDisplay(id: .routesRegular, currentValue: 10, unlockedAt: now, needsCelebration: false)
+        let unlockedEarly = AchievementDisplay(id: .distance100, currentValue: 100_000, unlockedAt: now, needsCelebration: false)
         let lockedLate = AchievementDisplay(id: .nightOwl, currentValue: 0, unlockedAt: nil, needsCelebration: false)
         let ordered = [lockedFirst, unlockedLate, unlockedEarly, lockedLate].sorted(by: AchievementDisplay.listOrder)
         XCTAssertEqual(ordered.map(\.id), [.distance100, .routesRegular, .firstTrip, .nightOwl])
+    }
+
+    func testListOrderPutsMostRecentUnlockFirst() {
+        let now = Date()
+        let older = AchievementDisplay(id: .firstTrip, currentValue: 1, unlockedAt: now.addingTimeInterval(-86_400 * 30), needsCelebration: false)
+        let newest = AchievementDisplay(id: .nightOwl, currentValue: 100_000, unlockedAt: now, needsCelebration: false)
+        let middle = AchievementDisplay(id: .distance100, currentValue: 100_000, unlockedAt: now.addingTimeInterval(-86_400), needsCelebration: false)
+        let locked = AchievementDisplay(id: .routesRegular, currentValue: 0, unlockedAt: nil, needsCelebration: false)
+        let ordered = [older, locked, middle, newest].sorted(by: AchievementDisplay.listOrder)
+        XCTAssertEqual(ordered.map(\.id), [.nightOwl, .distance100, .firstTrip, .routesRegular])
+    }
+
+    func testSpotlightTargetsMostRecentUnlock() {
+        let now = Date()
+        let items = [
+            AchievementDisplay(id: .firstTrip, currentValue: 1, unlockedAt: now.addingTimeInterval(-3_600), needsCelebration: false),
+            AchievementDisplay(id: .nightOwl, currentValue: 100_000, unlockedAt: now, needsCelebration: false),
+            AchievementDisplay(id: .routesRegular, currentValue: 0, unlockedAt: nil, needsCelebration: false),
+        ]
+        XCTAssertEqual(AchievementSpotlight.target(in: items), .nightOwl)
+        XCTAssertNil(AchievementSpotlight.target(in: [items[2]]))
+    }
+
+    func testSpotlightEnvelopeFadesInHoldsAndOut() {
+        XCTAssertEqual(SpotlightTokens.envelope(at: -0.1), 0)
+        XCTAssertEqual(SpotlightTokens.envelope(at: 0), 0)
+        XCTAssertEqual(SpotlightTokens.envelope(at: SpotlightTokens.duration / 2), 1)
+        XCTAssertLessThan(SpotlightTokens.envelope(at: SpotlightTokens.duration - 0.1), 0.2)
+        XCTAssertEqual(SpotlightTokens.envelope(at: SpotlightTokens.duration), 0)
+        XCTAssertEqual(SpotlightTokens.pop(at: SpotlightTokens.popLength), 0)
+        XCTAssertNil(SpotlightTokens.sheenProgress(at: 0))
+        XCTAssertNotNil(SpotlightTokens.sheenProgress(at: SpotlightTokens.sheenStart + 0.1))
     }
 
     func testFamilyHuesAreUnique() {

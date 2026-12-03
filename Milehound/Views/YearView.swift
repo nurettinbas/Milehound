@@ -612,12 +612,14 @@ struct YearView: View {
     }
 
     private func openAchievements() {
+        expandModel.clearSpotlight()
         presentRecapCard(.achievements, sourceHidden: $showAchievements, anchor: badgesCardFrame, startsShown: false)
     }
 
     /// Notification opens the badges page already grown. Close still shrinks toward the card.
     private func openAchievementsFromNotification() {
         guard !showAchievements, RecapCardExpandPresenter.shared.presentation == nil else { return }
+        expandModel.requestSpotlight()
         presentRecapCard(.achievements, sourceHidden: $showAchievements, anchor: badgesCardFrame, startsShown: true)
         badgeScrollRequest += 1
     }

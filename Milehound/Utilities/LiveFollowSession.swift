@@ -47,6 +47,19 @@ final class LiveFollowSession {
         recordingService?.plannedRoute.destination?.coordinate
     }
 
+    /// The junction ahead, from prepare until the turn moment. Read on display ticks, like the route.
+    var maneuverMarker: LiveFollowManeuverMarker? {
+        guard !isPaused, let store = recordingService?.plannedRoute else { return nil }
+        let phase = store.turnApproach.phase
+        guard phase == .prepare || phase == .expanded,
+              !store.missedTurn, !store.isRerouting,
+              let maneuver = store.upcomingManeuver,
+              let coordinate = maneuver.coordinate,
+              maneuver.kind != .straight, maneuver.kind != .arrive
+        else { return nil }
+        return LiveFollowManeuverMarker(step: maneuver.stepIndex, kind: maneuver.kind, coordinate: coordinate)
+    }
+
     @ObservationIgnored var isPaused = false
     @ObservationIgnored var isFollowing = true
     @ObservationIgnored var openSettled = false

@@ -31,6 +31,17 @@ enum UITestSupport {
         #endif
     }
 
+    /// Two unlocked badges (First 100 km newest) plus an unread badge inbox row.
+    static var seedsAchievementSpotlight: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-UITesting.achievementSpotlightSeed")
+        #else
+        false
+        #endif
+    }
+
+    static let achievementSpotlightNotificationBody = "First 100 km"
+
     /// Two finished trips plus a read "Trip ended" inbox row for the older one.
     static var seedsTripSwitch: Bool {
         #if DEBUG
@@ -188,25 +199,79 @@ enum UITestSupport {
         if seedsJournalCover {
             seedJournalCoverFixtures(in: context)
         }
+        if seedsAchievementSpotlight {
+            seedAchievementSpotlightFixtures(in: context)
+        }
         try? context.save()
+    }
+
+    /// Deterministic badges: catalog backfill is marked done so the sample trip cannot add a newer unlock.
+    @MainActor
+    static func seedAchievementSpotlightFixtures(in context: ModelContext) {
+        let now = Date()
+        for row in (try? context.fetch(FetchDescriptor<AchievementProgress>())) ?? [] {
+            context.delete(row)
+        }
+        let older = AchievementProgress(achievementID: AchievementID.firstTrip.rawValue, currentValue: 1)
+        older.unlockedAt = now.addingTimeInterval(-30 * 86_400)
+        older.seenAt = older.unlockedAt
+        let newest = AchievementProgress(
+            achievementID: AchievementID.distance100.rawValue,
+            currentValue: AchievementID.distance100.threshold
+        )
+        newest.unlockedAt = now.addingTimeInterval(-3_600)
+        newest.seenAt = newest.unlockedAt
+        context.insert(older)
+        context.insert(newest)
+        AchievementEvaluator.markCatalogSeeded()
+        AppNotificationStore.shared.record(
+            kind: .achievementUnlocked,
+            title: "Badge earned",
+            body: achievementSpotlightNotificationBody,
+            action: TripNotificationService.openAchievementsAction,
+            createdAt: now.addingTimeInterval(-3_600)
+        )
     }
 
     @MainActor
     static func seedPlannedRouteFixtures(in context: ModelContext) {
+        let oldest = Date(timeIntervalSince1970: 1_600_000_000)
         let seedID = plannedRouteSeedPlaceID
-        var existing = FetchDescriptor<SavedPlace>(predicate: #Predicate { $0.id == seedID })
-        existing.fetchLimit = 1
-        if (try? context.fetch(existing).first) != nil { return }
-        context.insert(
-            SavedPlace(
-                id: seedID,
-                name: "Route Seed Office",
-                latitude: 41.0422,
-                longitude: 29.0083,
-                radiusMeters: 200,
-                kind: .work
+        var seedQuery = FetchDescriptor<SavedPlace>(predicate: #Predicate { $0.id == seedID })
+        seedQuery.fetchLimit = 1
+        if let seed = try? context.fetch(seedQuery).first {
+            seed.createdAt = oldest
+        } else {
+            context.insert(
+                SavedPlace(
+                    id: seedID,
+                    name: "Route Seed Office",
+                    latitude: 41.0422,
+                    longitude: 29.0083,
+                    radiusMeters: 200,
+                    kind: .work,
+                    createdAt: oldest
+                )
             )
-        )
+        }
+        // Eleven newer places sit above the seed, so the seed is the last row and the list scrolls.
+        for offset in 1...11 {
+            let id = UUID(uuidString: String(format: "AAAAAAAA-0000-4000-8000-0000000000%02X", 0xD5 + offset))!
+            var query = FetchDescriptor<SavedPlace>(predicate: #Predicate { $0.id == id })
+            query.fetchLimit = 1
+            if (try? context.fetch(query).first) != nil { continue }
+            context.insert(
+                SavedPlace(
+                    id: id,
+                    name: String(format: "Saved Place %02d", offset),
+                    latitude: 41.1 + Double(offset) * 0.02,
+                    longitude: 29.01,
+                    radiusMeters: 200,
+                    kind: .other,
+                    createdAt: oldest.addingTimeInterval(Double(offset) * 86_400)
+                )
+            )
+        }
     }
 
     @MainActor

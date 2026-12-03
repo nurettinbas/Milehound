@@ -1,6 +1,7 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import os
 
 struct ContentView: View {
     @Environment(AppLockService.self) private var appLockService
@@ -152,12 +153,19 @@ struct ContentView: View {
 
     /// Bell, plus the Trips action when that action is in the bar. Nil keeps both in the toolbar.
     private var duoStatusCapsuleFrame: CGRect? {
+        // A detail page that owns the back drops the Trips list actions from the stack.
+        // Counting them made bell, back and merge too tall for the closed cover's short
+        // column, so the whole capsule (bell and back) vanished.
+        let detailOwnsBack = sideColumnChrome.showsSettingsDetailBack
+        let listActions = !detailOwnsBack && sideColumnChrome.rootClear
         var count = sideColumnChrome.duoCapsuleButtonCount(
             tripsTab: tabSelection.selectedTab == .trips,
-            splitPair: tabSelection.wideBookShowsPlusAndMerge,
-            singleTrailing: tabSelection.selectedTab == .trips && tabSelection.wideBookTrailingVisible
+            splitPair: tabSelection.wideBookShowsPlusAndMerge && listActions,
+            singleTrailing: tabSelection.selectedTab == .trips
+                && tabSelection.wideBookTrailingVisible
+                && listActions
         )
-        if sideColumnChrome.showsSettingsDetailBack {
+        if detailOwnsBack {
             count += 1
         }
         return sideColumnChrome.uprightDuoCapsuleFrame(
@@ -165,6 +173,31 @@ struct ContentView: View {
             layout: layoutSnapshot
         )
     }
+
+    /// The one place that decides whether the side-column capsule is drawn. A detail page
+    /// whose back is in the bar keeps the capsule off, or the bell would cover that back;
+    /// the bell then moves to the bar (`drawsStatusCapsule`).
+    private var drawsStatusCapsule: Bool {
+        guard duoStatusCapsuleFrame != nil else { return false }
+        if sideColumnChrome.holdsSideColumnCapsule { return true }
+        return tabRootClear && !sideColumnChrome.detailPageVisible
+    }
+
+    #if DEBUG
+    private static let chromeLog = Logger(subsystem: "com.milehound.app", category: "sideColumn")
+
+    private func logCapsuleDecision(_ draws: Bool) {
+        let layout = layoutSnapshot
+        let fits = (1...3).map { sideColumnChrome.uprightDuoCapsuleFrame(buttonCount: $0, layout: layout) != nil }
+        Self.chromeLog.notice("""
+            capsule draws=\(draws) frame=\(String(describing: duoStatusCapsuleFrame)) \
+            window=\(String(describing: windowSize)) class=\(layout.layoutClass.rawValue) \
+            landscape=\(layout.isLandscape) rootClear=\(tabRootClear) \
+            detailVisible=\(sideColumnChrome.detailPageVisible) \
+            detailBack=\(sideColumnChrome.showsSettingsDetailBack) fits1-3=\(fits)
+            """)
+    }
+    #endif
 
     private func noteTabsOrigin(_ origin: CGPoint) {
         guard abs(origin.x - tabsOrigin.x) > 0.5 || abs(origin.y - tabsOrigin.y) > 0.5 else { return }
@@ -420,13 +453,22 @@ struct ContentView: View {
             .allowsHitTesting(false)
         }
         .overlay(alignment: .topLeading) {
-            if let frame = duoStatusCapsuleFrame, tabRootClear || sideColumnChrome.holdsSideColumnCapsule {
+            if drawsStatusCapsule, let frame = duoStatusCapsuleFrame {
                 DuoSideStatusCapsule()
                     .id(colorScheme)
                     .frame(width: frame.width, height: frame.height, alignment: .top)
                     .offset(x: frame.minX - tabsOrigin.x, y: frame.minY - tabsOrigin.y)
                     .transaction { $0.animation = nil }
             }
+        }
+        .onChange(of: drawsStatusCapsule ? duoStatusCapsuleFrame : nil, initial: true) { _, frame in
+            sideColumnChrome.setDrawnCapsuleFrame(frame)
+        }
+        .onChange(of: drawsStatusCapsule, initial: true) { _, draws in
+            sideColumnChrome.setDrawsStatusCapsule(draws)
+            #if DEBUG
+            logCapsuleDecision(draws)
+            #endif
         }
         .task(id: launchIntroSettled) {
             guard launchIntroSettled else { return }

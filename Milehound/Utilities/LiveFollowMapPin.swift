@@ -37,6 +37,26 @@ struct LiveFollowMapPin: Identifiable, Equatable {
     }
 }
 
+/// The next junction on the live map: a small live glyph with a soft pulse, so the card
+/// can be matched to the road it means.
+struct LiveFollowManeuverMarker: Equatable {
+    var step: Int
+    var kind: ManeuverKind
+    var latitude: Double
+    var longitude: Double
+
+    init(step: Int, kind: ManeuverKind, coordinate: CLLocationCoordinate2D) {
+        self.step = step
+        self.kind = kind
+        self.latitude = coordinate.latitude
+        self.longitude = coordinate.longitude
+    }
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
 /// Builds the pin list shown on the live follow map.
 enum LiveFollowMapPinBuilder {
     /// Prefer the latched first breadcrumb; otherwise the live path start; otherwise GPS.

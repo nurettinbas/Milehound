@@ -380,7 +380,9 @@ struct AchievementGalleryExpandOverlay: View {
                 topInset: topInset,
                 bottomInset: bottomInset,
                 onClose: onClose,
-                playsIdleClock: presenter.isOpenSettled
+                playsIdleClock: presenter.isOpenSettled,
+                spotlightID: model.spotlightID,
+                spotlightStartedAt: model.spotlightStartedAt
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
@@ -397,9 +399,30 @@ struct AchievementGalleryExpandOverlay: View {
             }
         }
         .ignoresSafeArea()
+        .task(id: SpotlightTrigger(settled: presenter.isOpenSettled, loaded: model.achievements.count)) {
+            runSpotlightIfNeeded()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stats.achievements.expanded")
         .accessibilityAction(.escape) { onClose() }
+    }
+
+    /// Starts after the grow settles so the light is not lost in the open motion, then clears itself.
+    private func runSpotlightIfNeeded() {
+        guard let target = model.beginSpotlightIfReady(isOpenSettled: presenter.isOpenSettled) else { return }
+        MilehoundHaptics.badgeUnlocked()
+        // Detached from the trigger task so a mid-effect reload cannot cut it short.
+        let model = model
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(SpotlightTokens.activeDuration))
+            model.endSpotlight(target)
+        }
+    }
+
+    /// Re-checks when the grow settles or when achievements finish loading after a cold deep link.
+    private struct SpotlightTrigger: Hashable {
+        let settled: Bool
+        let loaded: Int
     }
 
     /// `GeometryReader` under `.ignoresSafeArea()` reports zero insets — same as trip-detail map.
@@ -419,6 +442,8 @@ struct AchievementGalleryView: View {
     var bottomInset: CGFloat
     var onClose: () -> Void
     var playsIdleClock: Bool = true
+    var spotlightID: AchievementID? = nil
+    var spotlightStartedAt: Date? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.milehoundLayout) private var layout
 
@@ -458,7 +483,7 @@ struct AchievementGalleryView: View {
         )
     }
 
-    /// Catalog order so the km ladder stays together (100k after 10k), not buried after other locked families.
+    /// Most recent unlock first; locked badges follow in catalog order.
     private var galleryItems: [AchievementDisplay] {
         achievements.sorted(by: AchievementDisplay.listOrder)
     }
@@ -467,7 +492,11 @@ struct AchievementGalleryView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(galleryItems) { item in
-                    AchievementGalleryCard(item: item, playsMotion: playsIdleClock)
+                    AchievementGalleryCard(
+                        item: item,
+                        playsMotion: playsIdleClock,
+                        spotlightStartedAt: item.id == spotlightID ? spotlightStartedAt : nil
+                    )
                 }
             }
             .padding(16)
@@ -494,6 +523,7 @@ struct AchievementGalleryView: View {
 struct AchievementGalleryCard: View {
     let item: AchievementDisplay
     var playsMotion: Bool = true
+    var spotlightStartedAt: Date? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
@@ -532,11 +562,17 @@ struct AchievementGalleryCard: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(cardAccessibilityLabel)
+            .accessibilityValue(spotlightStartedAt == nil ? "" : L10n.string("premium.achievements.spotlight.new"))
             shareSlot
         }
         .padding(10)
         .frame(maxWidth: .infinity, minHeight: cardMinHeight, maxHeight: cardMaxHeight, alignment: .top)
         .glassCard(cornerRadius: AchievementGalleryTokens.cardRadius, contentInset: 0)
+        .spotlightHighlight(
+            startedAt: spotlightStartedAt,
+            tint: AchievementTheme.medalGlow(for: item.id, scheme: colorScheme),
+            cornerRadius: AchievementGalleryTokens.cardRadius
+        )
         .accessibilityIdentifier("stats.achievement.card.\(item.id.rawValue)")
         .task(id: shareRenderKey) {
             guard item.isUnlocked else { return }

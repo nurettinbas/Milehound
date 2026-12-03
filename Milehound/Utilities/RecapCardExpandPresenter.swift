@@ -13,6 +13,45 @@ final class RecapExpandModel {
     var badgesAnchor: CGRect = .zero
     var routesAnchor: CGRect = .zero
     var forecastAnchor: CGRect = .zero
+    /// Notification entry asks for a spotlight; the badge is picked once achievements have loaded.
+    var spotlightRequested = false
+    /// Badge being spotlighted.
+    var spotlightID: AchievementID?
+    /// Set when the spotlight actually starts; cleared when it ends.
+    var spotlightStartedAt: Date?
+
+    /// Notification entry: spotlight the newest badge once the gallery is ready.
+    func requestSpotlight() {
+        spotlightRequested = true
+        spotlightID = nil
+        spotlightStartedAt = nil
+    }
+
+    /// Plain open: no spotlight.
+    func clearSpotlight() {
+        spotlightRequested = false
+        spotlightID = nil
+        spotlightStartedAt = nil
+    }
+
+    /// Starts the spotlight when the gallery has settled and achievements have loaded.
+    /// Returns the badge it started on, or nil when it should keep waiting (or was never asked).
+    @discardableResult
+    func beginSpotlightIfReady(isOpenSettled: Bool, now: Date = Date()) -> AchievementID? {
+        guard isOpenSettled, spotlightRequested, spotlightStartedAt == nil,
+              let target = AchievementSpotlight.target(in: achievements) else { return nil }
+        spotlightRequested = false
+        spotlightID = target
+        spotlightStartedAt = now
+        return target
+    }
+
+    /// Ends the spotlight only if it is still on `target` (a newer request is left alone).
+    func endSpotlight(_ target: AchievementID) {
+        guard spotlightID == target else { return }
+        spotlightID = nil
+        spotlightStartedAt = nil
+    }
 
     func liveAnchor(for kind: RecapCardExpandKind) -> CGRect {
         switch kind {

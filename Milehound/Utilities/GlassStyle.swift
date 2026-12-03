@@ -696,6 +696,80 @@ struct GlassCardModifier: ViewModifier {
     }
 }
 
+private struct GlassListContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Scrolls `content` inside a `glassCard`. `maxHeight` is the viewport, not the card padding.
+struct GlassScrollableListCardModifier: ViewModifier {
+    var maxHeight: CGFloat
+    var accessibilityIdentifier: String?
+
+    @Environment(\.glassForcesSolidPlate) private var glassForcesSolidPlate
+    @State private var contentHeight: CGFloat = 0
+
+    private var viewport: CGFloat {
+        guard maxHeight > 0 else { return 0 }
+        guard contentHeight > 0 else { return maxHeight }
+        return min(maxHeight, contentHeight)
+    }
+
+    private var showsBottomFade: Bool {
+        contentHeight > viewport + 1
+    }
+
+    func body(content: Content) -> some View {
+        let scroll = ScrollView {
+            content
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(key: GlassListContentHeightKey.self, value: geo.size.height)
+                    }
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.visible)
+        .onPreferenceChange(GlassListContentHeightKey.self) { contentHeight = $0 }
+        .frame(height: viewport)
+        .mask {
+            if showsBottomFade {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(
+                        colors: [Color.black, Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 28)
+                }
+            } else {
+                Color.black
+            }
+        }
+
+        Group {
+            if glassForcesSolidPlate {
+                identified(scroll)
+            } else {
+                identified(scroll.scrollIndicatorsFlash(onAppear: true))
+            }
+        }
+        .glassCard()
+    }
+
+    @ViewBuilder
+    private func identified<V: View>(_ view: V) -> some View {
+        if let accessibilityIdentifier, !accessibilityIdentifier.isEmpty {
+            view.accessibilityIdentifier(accessibilityIdentifier)
+        } else {
+            view
+        }
+    }
+}
+
 /// One Liquid Glass card anchored in a screen corner. The corner that meets the display
 /// uses a radius concentric with that display; the other three use `cardRadius`.
 struct GlassCornerCard<Content: View>: View {
@@ -1652,6 +1726,20 @@ extension View {
                 contentInset: contentInset,
                 frozen: frozen,
                 allowsNative: allowsNative
+            )
+        )
+    }
+
+    /// A `glassCard` whose rows scroll inside a fixed viewport. A short list stays as tall as its rows.
+    /// The bottom of a longer list fades so the cut reads as "more below".
+    func glassScrollableListCard(
+        maxHeight: CGFloat,
+        accessibilityIdentifier: String? = nil
+    ) -> some View {
+        modifier(
+            GlassScrollableListCardModifier(
+                maxHeight: maxHeight,
+                accessibilityIdentifier: accessibilityIdentifier
             )
         )
     }
@@ -2826,5 +2914,173 @@ private struct GlassCarouselPageModifier: ViewModifier {
                     .scaleEffect(phase.isIdentity ? 1 : GlassTokens.carouselPageRestScale)
             }
         }
+    }
+}
+
+// MARK: - Spotlight
+
+/// Timing for the one-shot "just arrived" spotlight. Pure so tests can pin the curve.
+enum SpotlightTokens {
+    static let duration: TimeInterval = 4.2
+    static let fadeIn: TimeInterval = 0.35
+    static let fadeOut: TimeInterval = 0.9
+    static let orbitPeriod: TimeInterval = 1.8
+    static let sheenStart: TimeInterval = 0.15
+    static let sheenLength: TimeInterval = 0.9
+    static let popLength: TimeInterval = 0.7
+    static let popScale: CGFloat = 0.035
+
+    /// How long the model keeps the spotlight on. UI tests hold it longer so XCUITest can observe it.
+    static var activeDuration: TimeInterval {
+        UITestSupport.isEnabled ? 20 : duration
+    }
+
+    /// 0 → 1 → 0 over the spotlight's life.
+    static func envelope(at t: TimeInterval) -> Double {
+        guard t >= 0, t < duration else { return 0 }
+        if t < fadeIn { return t / fadeIn }
+        let tail = duration - t
+        if tail < fadeOut { return tail / fadeOut }
+        return 1
+    }
+
+    /// One soft overshoot at the start: 0 → 1 → 0.
+    static func pop(at t: TimeInterval) -> CGFloat {
+        guard t >= 0, t < popLength else { return 0 }
+        return CGFloat(sin(.pi * t / popLength))
+    }
+
+    /// Sheen position across the card, -1 (off leading) … 2 (off trailing); nil when not sweeping.
+    static func sheenProgress(at t: TimeInterval) -> CGFloat? {
+        let local = t - sheenStart
+        guard local >= 0, local <= sheenLength else { return nil }
+        return CGFloat(-1 + 3 * MilehoundMotionCurve.eased(local / sheenLength))
+    }
+}
+
+private enum MilehoundMotionCurve {
+    static func eased(_ x: Double) -> Double { 1 - pow(1 - min(1, max(0, x)), 3) }
+}
+
+/// Premium one-shot highlight for a newly arrived item: orbiting rim light, soft halo,
+/// a single sheen sweep and a gentle pop. Reduce Motion keeps only a fading tinted rim.
+struct SpotlightHighlight: ViewModifier {
+    var startedAt: Date?
+    var tint: Color
+    var cornerRadius: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.spotlightFrozenElapsed) private var frozenElapsed
+    @Environment(\.spotlightReduceMotionOverride) private var reduceMotionOverride
+
+    func body(content: Content) -> some View {
+        if startedAt != nil, let frozenElapsed {
+            decorated(content, t: frozenElapsed)
+        } else if let startedAt {
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: false)) { context in
+                let t = context.date.timeIntervalSince(startedAt)
+                decorated(content, t: t)
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func decorated(_ content: Content, t: TimeInterval) -> some View {
+        let envelope = SpotlightTokens.envelope(at: t)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if reduceMotionOverride ?? reduceMotion {
+            content.overlay {
+                shape.strokeBorder(tint.opacity(0.9 * envelope), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            }
+        } else {
+            let angle = Angle.degrees(t / SpotlightTokens.orbitPeriod * 360)
+            let breath = 0.8 + 0.2 * sin(t * 2 * .pi / SpotlightTokens.orbitPeriod)
+            content
+                .overlay {
+                    if let sheen = SpotlightTokens.sheenProgress(at: t) {
+                        GeometryReader { proxy in
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.22), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: proxy.size.width * 0.55)
+                            .rotationEffect(.degrees(18))
+                            .offset(x: proxy.size.width * sheen * 0.66)
+                            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+                        }
+                        .clipShape(shape)
+                        .blendMode(.plusLighter)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .overlay {
+                    ZStack {
+                        shape
+                            .strokeBorder(tint.opacity(0.55 * breath * envelope), lineWidth: 6)
+                            .blur(radius: 10)
+                        shape
+                            .strokeBorder(orbit(angle: angle), lineWidth: 1.6)
+                            .opacity(envelope)
+                        shape
+                            .strokeBorder(orbit(angle: angle), lineWidth: 4)
+                            .blur(radius: 4)
+                            .opacity(0.7 * envelope)
+                    }
+                    .allowsHitTesting(false)
+                }
+                .scaleEffect(1 + SpotlightTokens.popScale * SpotlightTokens.pop(at: t))
+        }
+    }
+
+    /// Two comets chasing around the rim, white-hot at their heads.
+    private func orbit(angle: Angle) -> AngularGradient {
+        AngularGradient(
+            gradient: Gradient(stops: [
+                .init(color: tint.opacity(0.15), location: 0),
+                .init(color: tint, location: 0.18),
+                .init(color: .white, location: 0.24),
+                .init(color: tint.opacity(0.15), location: 0.32),
+                .init(color: tint.opacity(0.15), location: 0.5),
+                .init(color: tint, location: 0.68),
+                .init(color: .white, location: 0.74),
+                .init(color: tint.opacity(0.15), location: 0.82),
+                .init(color: tint.opacity(0.15), location: 1),
+            ]),
+            center: .center,
+            angle: angle
+        )
+    }
+}
+
+private struct SpotlightFrozenElapsedKey: EnvironmentKey {
+    static let defaultValue: TimeInterval? = nil
+}
+
+private struct SpotlightReduceMotionOverrideKey: EnvironmentKey {
+    static let defaultValue: Bool? = nil
+}
+
+extension EnvironmentValues {
+    /// Snapshot hook: render the spotlight at a fixed moment instead of the live clock.
+    var spotlightFrozenElapsed: TimeInterval? {
+        get { self[SpotlightFrozenElapsedKey.self] }
+        set { self[SpotlightFrozenElapsedKey.self] = newValue }
+    }
+
+    /// Snapshot hook: pins Reduce Motion either way (the system flag is read-only and varies per simulator).
+    var spotlightReduceMotionOverride: Bool? {
+        get { self[SpotlightReduceMotionOverrideKey.self] }
+        set { self[SpotlightReduceMotionOverrideKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// One-shot "new" spotlight. Pass the moment it should start; nil renders nothing.
+    func spotlightHighlight(startedAt: Date?, tint: Color, cornerRadius: CGFloat) -> some View {
+        modifier(SpotlightHighlight(startedAt: startedAt, tint: tint, cornerRadius: cornerRadius))
     }
 }

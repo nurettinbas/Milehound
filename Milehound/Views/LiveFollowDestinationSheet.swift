@@ -34,11 +34,15 @@ struct LiveFollowDestinationOption: Identifiable, Equatable {
         self.longitude = coordinate.longitude
     }
 
-    init(place: SavedPlace) {
+    init(place: SavedPlace, visits: Int = 0) {
+        let kindName = place.kind.displayName
+        let subtitle = visits > 0
+            ? "\(kindName) · \(L10n.destinationSheetTrips(visits))"
+            : kindName
         self.init(
             id: "place.\(place.id.uuidString)",
             name: place.name,
-            subtitle: place.kind.displayName,
+            subtitle: subtitle,
             systemImage: place.kind.systemImage,
             coordinate: place.coordinate
         )
@@ -65,15 +69,49 @@ struct LiveFollowDestinationSheet: View {
 
     @Environment(TripRecordingService.self) private var recordingService
     @Environment(\.milehoundLayout) private var layout
-    @Query(sort: \SavedPlace.name) private var places: [SavedPlace]
+    @Query private var places: [SavedPlace]
+    @Query private var routeAggregates: [FrequentRouteAggregate]
 
     @State private var query = ""
     @State private var results: [LiveFollowDestinationOption] = []
     @State private var isSearching = false
     @State private var searchTask: Task<Void, Never>?
     @State private var nearbyPlaces: [LiveFollowDestinationOption] = []
+    /// Frozen when the sheet opens so a route rebuild cannot move rows under the finger.
+    @State private var orderedIDs: [UUID] = []
+    @State private var frozenVisitTotal: Int?
 
     private let geocodingService = GeocodingService()
+
+    private var visitSources: [SavedPlaceVisit] {
+        routeAggregates.map {
+            SavedPlaceVisit(
+                startLatitude: $0.startLatitude,
+                startLongitude: $0.startLongitude,
+                endLatitude: $0.endLatitude,
+                endLongitude: $0.endLongitude,
+                count: $0.count
+            )
+        }
+    }
+
+    private var orderedPlaces: [SavedPlace] {
+        let sorted = SavedPlaceDestinationOrdering.sorted(places: places, visits: visitSources)
+        let ids = orderedIDs.isEmpty
+            ? sorted.map(\.id)
+            : SavedPlaceDestinationOrdering.mergedIDs(previous: orderedIDs, sorted: sorted)
+        return SavedPlaceDestinationOrdering.ordered(places: places, ids: ids)
+    }
+
+    private func applyOrder(resorting: Bool) {
+        let sorted = SavedPlaceDestinationOrdering.sorted(places: places, visits: visitSources)
+        if resorting || orderedIDs.isEmpty {
+            orderedIDs = sorted.map(\.id)
+        } else {
+            orderedIDs = SavedPlaceDestinationOrdering.mergedIDs(previous: orderedIDs, sorted: sorted)
+        }
+        frozenVisitTotal = visitSources.reduce(0) { $0 + max($1.count, 0) }
+    }
 
     static let zoomID = "liveMap.destination"
     static let nearbySuggestionLimit = 4
@@ -98,8 +136,9 @@ struct LiveFollowDestinationSheet: View {
 
     var body: some View {
         LiveFollowDestinationSheetContent(
-            savedPlaces: places.map(LiveFollowDestinationOption.init(place:)),
+            savedPlaces: orderedDestinationOptions,
             currentDestinationName: currentDestination?.name,
+            currentDestinationID: currentDestination?.id,
             allowsSearch: allowsSearch,
             query: Binding(
                 get: { query },
@@ -126,8 +165,27 @@ struct LiveFollowDestinationSheet: View {
         .onChange(of: query) { _, _ in
             scheduleSearch()
         }
+        .onAppear {
+            applyOrder(resorting: true)
+        }
+        .onChange(of: places.map(\.id)) { _, _ in
+            applyOrder(resorting: false)
+        }
+        .onChange(of: routeAggregates.map(\.count)) { _, counts in
+            let total = counts.reduce(0, +)
+            if frozenVisitTotal == 0, total > 0 {
+                applyOrder(resorting: true)
+            }
+        }
         .onDisappear {
             cancelSearch()
+        }
+    }
+
+    private var orderedDestinationOptions: [LiveFollowDestinationOption] {
+        let counts = SavedPlaceDestinationOrdering.visitCounts(places: orderedPlaces, visits: visitSources)
+        return orderedPlaces.map { place in
+            LiveFollowDestinationOption(place: place, visits: counts[place.id] ?? 0)
         }
     }
 
@@ -184,6 +242,7 @@ struct LiveFollowDestinationSheet: View {
 struct LiveFollowDestinationSheetContent: View {
     var savedPlaces: [LiveFollowDestinationOption]
     var currentDestinationName: String?
+    var currentDestinationID: String? = nil
     var allowsSearch: Bool
     @Binding var query: String
     var results: [LiveFollowDestinationOption]
@@ -195,18 +254,30 @@ struct LiveFollowDestinationSheetContent: View {
 
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.milehoundLayout) private var layout
+    @ScaledMetric(relativeTo: .body) private var rowHeight = DestinationListSizing.rowHeight
+    @State private var measuredHeights: [String: CGFloat] = [:]
+
+    private var showsSavedPlaces: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).count < 2
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
+                    .measureHeight("header")
                 if let currentDestinationName {
                     currentRow(name: currentDestinationName)
+                        .measureHeight("current")
                 }
-                savedSection
+                if showsSavedPlaces {
+                    savedSection
+                }
                 searchSection
                 if showsNearby {
                     nearbySection
+                        .measureHeight("nearby")
                 }
             }
             .padding(.horizontal, 20)
@@ -216,6 +287,8 @@ struct LiveFollowDestinationSheetContent: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .measureHeight("sheet")
+        .onPreferenceChange(DestinationSheetHeightKey.self) { measuredHeights = $0 }
     }
 
     private var header: some View {
@@ -280,6 +353,7 @@ struct LiveFollowDestinationSheetContent: View {
     private var savedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle(L10n.string("recording.live_map.destination.sheet.saved"))
+                .measureHeight("savedTitle")
             if savedPlaces.isEmpty {
                 Text(L10n.string("recording.live_map.destination.sheet.saved.empty"))
                     .font(.subheadline)
@@ -288,7 +362,11 @@ struct LiveFollowDestinationSheetContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .glassCard()
             } else {
-                optionList(savedPlaces, identifierPrefix: "destinationSheet.place")
+                optionList(
+                    savedPlaces,
+                    identifierPrefix: "destinationSheet.place",
+                    scrollID: "destinationSheet.saved.list"
+                )
             }
         }
     }
@@ -296,32 +374,41 @@ struct LiveFollowDestinationSheetContent: View {
     @ViewBuilder
     private var searchSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle(L10n.string("recording.live_map.destination.sheet.search"))
-            if allowsSearch {
-                searchField
-                if isSearching {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text(L10n.placePickerSearchLoading)
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle(L10n.string("recording.live_map.destination.sheet.search"))
+                if allowsSearch {
+                    searchField
+                    if isSearching {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(L10n.placePickerSearchLoading)
+                                .font(.subheadline)
+                                .glassSecondaryInk()
+                        }
+                        .padding(.vertical, 4)
+                    } else if results.isEmpty, query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
+                        Text(L10n.placePickerSearchEmpty)
                             .font(.subheadline)
                             .glassSecondaryInk()
+                            .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
-                } else if !results.isEmpty {
-                    optionList(results, identifierPrefix: "destinationSheet.result")
-                } else if query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
-                    Text(L10n.placePickerSearchEmpty)
-                        .font(.subheadline)
-                        .glassSecondaryInk()
-                        .padding(.vertical, 4)
+                } else {
+                    GlassNoticeCallout(
+                        systemImage: "car.fill",
+                        title: L10n.string("recording.live_map.destination.sheet.search.locked.title"),
+                        message: L10n.string("recording.live_map.destination.sheet.search.locked.message")
+                    )
+                    .accessibilityIdentifier("destinationSheet.search.locked")
                 }
-            } else {
-                GlassNoticeCallout(
-                    systemImage: "car.fill",
-                    title: L10n.string("recording.live_map.destination.sheet.search.locked.title"),
-                    message: L10n.string("recording.live_map.destination.sheet.search.locked.message")
+            }
+            .measureHeight("search")
+
+            if allowsSearch, !isSearching, !results.isEmpty {
+                optionList(
+                    results,
+                    identifierPrefix: "destinationSheet.result",
+                    scrollID: "destinationSheet.results.list"
                 )
-                .accessibilityIdentifier("destinationSheet.search.locked")
             }
         }
     }
@@ -335,7 +422,7 @@ struct LiveFollowDestinationSheetContent: View {
     private var nearbySection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle(L10n.string("recording.live_map.destination.sheet.nearby"))
-            optionList(nearbyPlaces, identifierPrefix: "destinationSheet.nearby")
+            optionList(nearbyPlaces, identifierPrefix: "destinationSheet.nearby", scrollID: nil)
         }
     }
 
@@ -382,17 +469,72 @@ struct LiveFollowDestinationSheetContent: View {
             .accessibilityAddTraits(.isHeader)
     }
 
+    private var visibleRows: CGFloat {
+        DestinationListSizing.visibleRows(
+            layoutClass: layout.layoutClass,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+    }
+
+    /// Room left for the list after the header, the current destination, and the search field.
+    private var listViewport: CGFloat {
+        let sheet = measuredHeights["sheet"] ?? 0
+        var sections = 1
+        if currentDestinationName != nil { sections += 1 }
+        if showsSavedPlaces { sections += 1 }
+        sections += 1
+        if showsNearby { sections += 1 }
+        let gaps = CGFloat(max(0, sections - 1)) * 18
+        let savedTitle = showsSavedPlaces ? (measuredHeights["savedTitle"] ?? 0) + 8 : 0
+        let nearby = showsNearby ? (measuredHeights["nearby"] ?? 0) : 0
+        let chrome = (measuredHeights["header"] ?? 0)
+            + (measuredHeights["current"] ?? 0)
+            + savedTitle
+            + (measuredHeights["search"] ?? 0)
+            + nearby
+            + gaps
+            + 18
+            + 28
+            + GlassTokens.cardContentInset * 2
+        return DestinationListSizing.boxHeight(
+            available: sheet,
+            chrome: chrome,
+            contentHeight: 0,
+            rows: visibleRows,
+            rowHeight: rowHeight
+        )
+    }
+
+    @ViewBuilder
     private func optionList(
+        _ options: [LiveFollowDestinationOption],
+        identifierPrefix: String,
+        scrollID: String?
+    ) -> some View {
+        if let scrollID, CGFloat(options.count) > visibleRows {
+            optionRows(options, identifierPrefix: identifierPrefix)
+                .glassScrollableListCard(
+                    maxHeight: listViewport,
+                    accessibilityIdentifier: scrollID
+                )
+        } else {
+            optionRows(options, identifierPrefix: identifierPrefix)
+                .glassCard()
+        }
+    }
+
+    private func optionRows(
         _ options: [LiveFollowDestinationOption],
         identifierPrefix: String
     ) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                let isCurrent = option.id == currentDestinationID
                 Button {
                     MilehoundHaptics.selection()
                     onPick(option)
                 } label: {
-                    optionRow(option)
+                    optionRow(option, isCurrent: isCurrent)
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.glassPlainHit)
@@ -401,15 +543,15 @@ struct LiveFollowDestinationSheetContent: View {
                         ? "\(identifierPrefix).\(option.id.replacingOccurrences(of: "place.", with: ""))"
                         : "\(identifierPrefix).\(index)"
                 )
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
                 if index < options.count - 1 {
                     Divider()
                 }
             }
         }
-        .glassCard()
     }
 
-    private func optionRow(_ option: LiveFollowDestinationOption) -> some View {
+    private func optionRow(_ option: LiveFollowDestinationOption, isCurrent: Bool) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: option.systemImage)
                 .font(.body.weight(.semibold))
@@ -429,10 +571,34 @@ struct LiveFollowDestinationSheetContent: View {
                 }
             }
             Spacer(minLength: 0)
-            GlassDisclosureChevron()
+            if isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .glassAccentForeground()
+                    .accessibilityHidden(true)
+            } else {
+                GlassDisclosureChevron()
+            }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct DestinationSheetHeightKey: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+private extension View {
+    func measureHeight(_ name: String) -> some View {
+        background {
+            GeometryReader { geo in
+                Color.clear.preference(key: DestinationSheetHeightKey.self, value: [name: geo.size.height])
+            }
+        }
     }
 }
 
@@ -444,6 +610,7 @@ private struct LiveFollowDestinationPresentation: ViewModifier {
     func body(content: Content) -> some View {
         content
             .modifier(Sizing(formSizing: formSizing, opensFull: opensFull))
+            .presentationContentInteraction(.scrolls)
             .presentationCornerRadius(28)
             .presentationBackground {
                 AtmosphericBackground(style: .full)

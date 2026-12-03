@@ -66,6 +66,48 @@ final class LiveFollowPlannedRouteSnapshotTests: XCTestCase {
         ]
     }
 
+    private var longSavedPlaces: [LiveFollowDestinationOption] {
+        var places: [LiveFollowDestinationOption] = []
+        places.reserveCapacity(12)
+        for index in 0..<12 {
+            places.append(longPlace(index))
+        }
+        return places
+    }
+
+    private func longPlace(_ index: Int) -> LiveFollowDestinationOption {
+        let name = index == 1 ? "Route Seed Office" : "Saved Place \(index + 1)"
+        let subtitle = index == 0 ? "Home · 12 trips" : "Other"
+        let symbol = index == 0 ? "house.fill" : "mappin.circle.fill"
+        let latitude = 41 + Double(index) * 0.01
+        return LiveFollowDestinationOption(
+            id: "place.long.\(index)",
+            name: name,
+            subtitle: subtitle,
+            systemImage: symbol,
+            coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: 29)
+        )
+    }
+
+    private var searchResults: [LiveFollowDestinationOption] {
+        var found: [LiveFollowDestinationOption] = []
+        found.reserveCapacity(8)
+        for index in 0..<8 {
+            found.append(searchResult(index))
+        }
+        return found
+    }
+
+    private func searchResult(_ index: Int) -> LiveFollowDestinationOption {
+        LiveFollowDestinationOption(
+            id: "search.\(index)",
+            name: "Result \(index + 1)",
+            subtitle: "Street \(index + 1)",
+            systemImage: "mappin.and.ellipse",
+            coordinate: CLLocationCoordinate2D(latitude: 41, longitude: 29)
+        )
+    }
+
     /// Bottom sheet on phones is the full width; the open Duo and iPad get a form-sized card.
     private func sheetCanvas(for layout: MilehoundLayoutSnapshot, size: CGSize) -> CGSize {
         if LiveFollowDestinationSheet.usesFormSizing(layout) {
@@ -97,6 +139,76 @@ final class LiveFollowPlannedRouteSnapshotTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testLongDestinationListScrollsOnEveryShell() {
+        withSnapshotTesting(record: .missing) {
+            recordLongDestinationSheets()
+        }
+    }
+
+    private func recordLongDestinationSheets() {
+        let places = longSavedPlaces
+        let testName = "testLongDestinationListScrollsOnEveryShell"
+        for layoutCase in layouts {
+            let layout = MilehoundLayoutResolver.snapshot(
+                horizontal: layoutCase.horizontal,
+                vertical: layoutCase.vertical,
+                size: layoutCase.size,
+                idiom: layoutCase.idiom
+            )
+            let canvas = sheetCanvas(for: layout, size: layoutCase.size)
+            for scheme in schemes {
+                let searchName = "long-\(layoutCase.name)-search-\(scheme.0)"
+                let lockedName = "long-\(layoutCase.name)-locked-\(scheme.0)"
+                assertSheet(
+                    layout: layout,
+                    canvas: canvas,
+                    scheme: scheme.1,
+                    allowsSearch: true,
+                    places: places,
+                    currentDestinationID: "place.long.1",
+                    named: searchName,
+                    testName: testName
+                )
+                assertSheet(
+                    layout: layout,
+                    canvas: canvas,
+                    scheme: scheme.1,
+                    allowsSearch: false,
+                    places: places,
+                    currentDestinationID: "place.long.1",
+                    named: lockedName,
+                    testName: testName
+                )
+            }
+        }
+        let phone = MilehoundLayoutResolver.snapshot(
+            horizontal: .compact, vertical: .regular, size: CGSize(width: 390, height: 844), idiom: .phone
+        )
+        let phoneCanvas = CGSize(width: 390, height: 640)
+        assertSheet(
+            layout: phone,
+            canvas: phoneCanvas,
+            scheme: .light,
+            allowsSearch: true,
+            places: places,
+            direction: .rightToLeft,
+            typeSize: .accessibility5,
+            named: "long-phone-ax5-rtl-light",
+            testName: testName
+        )
+        assertSheet(
+            layout: phone,
+            canvas: phoneCanvas,
+            scheme: .dark,
+            allowsSearch: true,
+            places: [],
+            query: "Kadikoy",
+            results: searchResults,
+            named: "long-phone-results-dark",
+            testName: testName
+        )
     }
 
     func testDestinationSheetRightToLeftAndLargeText() {
@@ -389,7 +501,11 @@ final class LiveFollowPlannedRouteSnapshotTests: XCTestCase {
         canvas: CGSize,
         scheme: ColorScheme,
         allowsSearch: Bool,
+        places: [LiveFollowDestinationOption]? = nil,
         nearbyPlaces: [LiveFollowDestinationOption] = [],
+        query: String = "",
+        results: [LiveFollowDestinationOption] = [],
+        currentDestinationID: String? = nil,
         direction: LayoutDirection = .leftToRight,
         typeSize: DynamicTypeSize = .large,
         named name: String,
@@ -401,11 +517,12 @@ final class LiveFollowPlannedRouteSnapshotTests: XCTestCase {
             AtmosphericBackground(style: .full)
                 .ignoresSafeArea()
             LiveFollowDestinationSheetContent(
-                savedPlaces: savedPlaces,
+                savedPlaces: places ?? savedPlaces,
                 currentDestinationName: "Route Seed Office",
+                currentDestinationID: currentDestinationID,
                 allowsSearch: allowsSearch,
-                query: .constant(""),
-                results: [],
+                query: .constant(query),
+                results: results,
                 isSearching: false,
                 nearbyPlaces: nearbyPlaces,
                 onPick: { _ in },

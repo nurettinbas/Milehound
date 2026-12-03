@@ -84,6 +84,11 @@ struct TripDetailView: View {
     @State private var routeLoadTask: Task<Void, Never>?
     /// Bumped to ask `TripDetailEditPanel` to resign first responder.
     @State private var keyboardDismissSignal = 0
+    /// Bottom card detent on a full-screen map (phone, upright Duo, narrow landscape phone).
+    @State private var panelDetent: TripDetailPanelDetent = .rest
+    /// Live grabber drag, SwiftUI convention: positive Y pulls the card down.
+    @State private var panelDragTranslation: CGFloat = 0
+    @State private var isDraggingPanel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var glassFrozen: Bool { isMapExpandTransitioning }
@@ -109,10 +114,14 @@ struct TripDetailView: View {
     @Environment(\.milehoundLayout) private var layout
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.tripDetailRegion) private var tripDetailRegion
+    /// True when pushed on a navigation stack; false at the root of a standalone pane,
+    /// where the host already draws its own back chevron.
+    @Environment(\.isPresented) private var isPresented
+    @Bindable private var sideColumnChrome = SideColumnChromeState.shared
     @State private var widePanelCollapsed = false
 
     var body: some View {
-        Group {
+        tripDetailChrome(Group {
             if tripDetailRegion == .details {
                 detailsPage
             } else if tripDetailRegion == .map {
@@ -124,7 +133,7 @@ struct TripDetailView: View {
             } else {
                 wideBody
             }
-        }
+        })
         .animation(
             MilehoundInterfaceRotation.shared.isRotating
                 || MilehoundInterfaceRotation.shared.suppressReflowAnimation
@@ -143,6 +152,16 @@ struct TripDetailView: View {
         }
         .onChange(of: layout.tripDetailStyle) { _, _ in
             noteMapPostureChange()
+        }
+        .onChange(of: layout.tripDetailSupportsPanelDetents) { _, cardOnMap in
+            // Only a card on a full-screen map can expand the map and draw its exit button.
+            // A turn into a split or side panel would otherwise strand the map expanded.
+            guard !cardOnMap, isMapExpanded else { return }
+            mapExpandTransitionTask?.cancel()
+            mapExpandTransitionTask = nil
+            isMapExpanded = false
+            isMapExpandTransitioning = false
+            showExpandedMapChrome = false
         }
         .onChange(of: layout.isLandscape) { _, _ in
             noteMapPostureChange()
@@ -224,7 +243,8 @@ struct TripDetailView: View {
     /// Landscape phone: the route fills the screen and the details card rests on the bottom.
     private var phoneLandscapeMap: some View {
         GeometryReader { geo in
-            let panelHeight = livePanelHeight(containerHeight: geo.size.height)
+            let detents = panelDetentHeights(in: geo)
+            let panelHeight = detents.rest
             ZStack(alignment: .bottom) {
                 tripDetailMapLayer(interactive: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -238,6 +258,11 @@ struct TripDetailView: View {
                     panelRisen: true,
                     restHeight: panelHeight,
                     mapPeek: 24,
+                    detentControl: panelDetentControl(
+                        rest: detents.rest,
+                        full: detents.full,
+                        containerHeight: geo.size.height
+                    ),
                     reduceMotion: reduceMotion,
                     statCountProgress: statCountProgress,
                     speedChartRevealProgress: speedChartRevealProgress,
@@ -259,6 +284,24 @@ struct TripDetailView: View {
                     )
                 )
                 .padding(.horizontal, GlassTokens.panelHorizontalInset)
+                // Same in-place expand as the portrait card: it slides off the same map.
+                .offset(y: isMapExpanded ? draggedPanelHeight(rest: detents.rest, full: detents.full) + 24 : 0)
+                .opacity(isMapExpanded ? 0 : 1)
+                .animation(
+                    reduceMotion ? nil : (isMapExpanded
+                        ? MilehoundMotion.mapExpand
+                        : MilehoundMotion.mapCollapse),
+                    value: isMapExpanded
+                )
+                .allowsHitTesting(!isMapExpanded)
+            }
+            .overlay(alignment: .topTrailing) {
+                if showExpandedMapChrome {
+                    expandedMapStylePicker
+                        .padding(.top, 12)
+                        .padding(.trailing, 12)
+                        .transition(.opacity)
+                }
             }
             .onAppear {
                 lastLivePanelHeight = panelHeight
@@ -321,7 +364,11 @@ struct TripDetailView: View {
 
             GeometryReader { geometry in
                 let containerHeight = geometry.size.height
-                let panelHeight = livePanelHeight(containerHeight: containerHeight)
+                let detents = panelDetentHeights(in: geometry)
+                // Resting height drives the route fit; the live height drives the card.
+                let panelHeight = detents.rest
+                let cardHeight = draggedPanelHeight(rest: detents.rest, full: detents.full)
+                let fullProgress = panelFullProgress(cardHeight, rest: detents.rest, full: detents.full)
                 let mapPeek = mapTopChromePoints + 24
                 // Full screen: the reader ignores the bottom safe area. The chips sit under
                 // the tab, on the home indicator — not a tab-height above it.
@@ -329,7 +376,11 @@ struct TripDetailView: View {
                 let expandedLegendInset = max(mapBottomChromePoints - 49, 8)
                 let chromeBottomInset = isMapExpanded
                     ? expandedLegendInset
-                    : (panelVisible ? panelHeight : mapBottomChromePoints)
+                    // Capped so the legend layer never outgrows the container: a card pulled
+                    // up would otherwise push the whole stack (and the card) down.
+                    : (panelVisible
+                        ? min(cardHeight, max(containerHeight - Self.mapChromeMinimumHeight, 0))
+                        : mapBottomChromePoints)
                 let sheetLeadingInset = sheetLeadingInset(in: geometry)
                 ZStack(alignment: .bottom) {
                     // Full-screen map — never resized by the panel (Apple Maps pattern).
@@ -355,13 +406,14 @@ struct TripDetailView: View {
                                 .glassChrome(cornerRadius: 14, frozen: glassFrozen)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                                 .padding(12)
-                                .opacity(mapClarity)
+                                .opacity(mapClarity * (1 - fullProgress))
                         }
 
                         compactSpeedLegend
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                             .padding(12)
-                            .opacity(mapClarity)
+                            // A card pulled up leaves no map to label.
+                            .opacity(mapClarity * (1 - fullProgress))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, chromeBottomInset)
@@ -386,6 +438,11 @@ struct TripDetailView: View {
                             panelRisen: panelRisen,
                             restHeight: panelHeight,
                             mapPeek: mapPeek,
+                            detentControl: panelDetentControl(
+                                rest: detents.rest,
+                                full: detents.full,
+                                containerHeight: containerHeight
+                            ),
                             reduceMotion: reduceMotion,
                             statCountProgress: statCountProgress,
                             speedChartRevealProgress: speedChartRevealProgress,
@@ -411,7 +468,7 @@ struct TripDetailView: View {
                             )
                         )
                     }
-                        .offset(y: panelVisible ? 0 : panelHeight + 24)
+                        .offset(y: panelVisible ? 0 : cardHeight + 24)
                         .opacity(panelVisible ? 1 : 0)
                         .animation(reduceMotion ? nil : MilehoundMotion.sheetRise, value: panelRisen)
                         .animation(
@@ -453,11 +510,25 @@ struct TripDetailView: View {
         .glassMapTopEdgeHidden()
         .accessibilityIdentifier("tripDetail.screen")
         .overlay(alignment: .topLeading) { uiTestRouteProbe }
+    }
+
+    /// Title, bar, back, share and the share sheets for every posture of a trip opened
+    /// on its own (pushed, or the standalone pane). Kept off the phone card alone so the
+    /// open fold, the landscape phone and a turn between them keep the same buttons.
+    /// Panes embedded in the recording book (`tripDetailRegion != .automatic`) leave the
+    /// bar to their host.
+    @ViewBuilder
+    private func tripDetailChrome<Content: View>(_ content: Content) -> some View {
+        // Read here, in body, so a turn that hands the bell to the side capsule redraws the
+        // bar. Read inside the toolbar item it went stale and both bells showed.
+        let showsToolbarBell = !sideColumnChrome.drawsStatusCapsule
+        if tripDetailRegion == .automatic {
+            content
         .navigationTitle(L10n.tripDetailTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .background(NavigationDismissProbe(onDidPop: endTripDetailSession))
-        .glassDetailBackNavigation(action: dismiss.callAsFunction)
+        .modifier(TripDetailPushedBack(isPushed: isPresented, action: dismiss.callAsFunction))
         .toolbar {
             GlassToolbarNavTitleItem(title: L10n.tripDetailTitle)
             ToolbarItem(placement: .topBarTrailing) {
@@ -470,13 +541,26 @@ struct TripDetailView: View {
                     .disabled(isRenderingShareCard)
                     .accessibilityLabel(L10n.share)
 
-                    GlassToolbarCircleButton(
-                        systemName: isMapExpanded
-                            ? "arrow.down.right.and.arrow.up.left"
-                            : "arrow.up.left.and.arrow.down.right",
-                        action: toggleMapExpanded
-                    )
-                    .accessibilityLabel(isMapExpanded ? L10n.mapExitFullscreen : L10n.mapFullscreen)
+                    // The card slides away wherever it rests on a full-screen map (portrait
+                    // phone, upright Duo, landscape phone and closed cover). Split, side-panel
+                    // and stacked layouts keep the map in its own pane.
+                    if layout.tripDetailSupportsPanelDetents {
+                        GlassToolbarCircleButton(
+                            systemName: isMapExpanded
+                                ? "arrow.down.right.and.arrow.up.left"
+                                : "arrow.up.left.and.arrow.down.right",
+                            action: toggleMapExpanded
+                        )
+                        .accessibilityLabel(isMapExpanded ? L10n.mapExitFullscreen : L10n.mapFullscreen)
+                    }
+
+                    // The side-column capsule carries the bell only while it is drawn
+                    // (upright Duo with the back parked under it). Every other posture
+                    // and every turn keeps it here, so it is never missing or doubled.
+                    if showsToolbarBell {
+                        MilehoundNotificationBell()
+                            .buttonStyle(.glassPlainHit)
+                    }
                 }
             }
             .hideSharedToolbarBackgroundIfAvailable()
@@ -534,6 +618,9 @@ struct TripDetailView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: isRenderingShareCard)
+        } else {
+            content
+        }
     }
 
     @ViewBuilder
@@ -625,6 +712,9 @@ struct TripDetailView: View {
         showAllStops = false
         recordedPointCount = 0
         isMapExpanded = false
+        panelDetent = .rest
+        panelDragTranslation = 0
+        isDraggingPanel = false
         isMapExpandTransitioning = false
         showExpandedMapChrome = false
     }
@@ -966,6 +1056,90 @@ struct TripDetailView: View {
 
     private func livePanelHeight(containerHeight: CGFloat) -> CGFloat {
         containerHeight * TripDetailPanelLayout.heightFraction
+    }
+
+    // MARK: - Card detents
+
+    /// Room the offline hint and the speed legend need above the card.
+    private static let mapChromeMinimumHeight: CGFloat = 96
+
+    /// Rest and full card heights for this container. Full stops under the navigation
+    /// bar, measured in window points so it holds on every device and posture.
+    private func panelDetentHeights(in geometry: GeometryProxy) -> (rest: CGFloat, full: CGFloat) {
+        let height = geometry.size.height
+        let rest = TripDetailPanelDetentLayout.restHeight(containerHeight: height)
+        guard layout.tripDetailSupportsPanelDetents, tripDetailRegion == .automatic else {
+            return (rest, rest)
+        }
+        let frame = geometry.frame(in: .global)
+        let full = TripDetailPanelDetentLayout.fullHeight(
+            containerHeight: height,
+            containerMaxY: frame.maxY,
+            barBottom: TripDetailPanelDetentLayout.barBottom(
+                containerMinY: frame.minY,
+                windowSafeTop: windowSafeInsets.top
+            )
+        )
+        return (rest, full)
+    }
+
+    private func draggedPanelHeight(rest: CGFloat, full: CGFloat) -> CGFloat {
+        TripDetailPanelDetentLayout.draggedHeight(
+            detent: panelDetent,
+            translation: panelDragTranslation,
+            rest: rest,
+            full: full
+        )
+    }
+
+    /// 0 at rest, 1 when the card reaches the full detent.
+    private func panelFullProgress(_ height: CGFloat, rest: CGFloat, full: CGFloat) -> CGFloat {
+        guard full - rest > 1 else { return 0 }
+        return min(max((height - rest) / (full - rest), 0), 1)
+    }
+
+    private func panelDetentControl(
+        rest: CGFloat,
+        full: CGFloat,
+        containerHeight: CGFloat
+    ) -> TripDetailPanelDetentControl? {
+        guard TripDetailPanelDetentLayout.supportsFull(rest: rest, full: full) else { return nil }
+        return TripDetailPanelDetentControl(
+            detent: panelDetent,
+            containerHeight: containerHeight,
+            detentHeight: draggedPanelHeight(rest: rest, full: full),
+            isDragging: isDraggingPanel,
+            onDragChanged: { translation in
+                if !isDraggingPanel {
+                    isDraggingPanel = true
+                    keyboardDismissSignal += 1
+                }
+                panelDragTranslation = translation
+            },
+            onDragEnded: { predicted in
+                let next = TripDetailPanelDetentLayout.snappedDetent(
+                    predictedTranslation: predicted,
+                    from: panelDetent,
+                    rest: rest,
+                    full: full
+                )
+                settlePanel(at: next)
+            },
+            onSetDetent: { detent in
+                settlePanel(at: detent)
+            }
+        )
+    }
+
+    private func settlePanel(at detent: TripDetailPanelDetent) {
+        if detent != panelDetent {
+            MilehoundHaptics.selection()
+        }
+        isDraggingPanel = false
+        withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
+            panelDetent = detent
+            panelDragTranslation = 0
+        }
     }
 
     /// `GeometryReader` under `.ignoresSafeArea(.bottom)` reports a zero bottom inset.
@@ -1455,4 +1629,72 @@ struct SpeedChartRouteCanvas: View {
     }
     .modelContainer(PreviewData.shared.container)
     .environment(NetworkMonitor.shared)
+}
+
+/// Back control for a pushed trip detail. iOS 26 keeps the system button; older systems
+/// get the glass circle. At the root of a standalone pane the host draws the chevron, so
+/// adding the circle there would show a second, dead back button.
+///
+/// `isPushed` settles only after the push, so it must never change the view's structure:
+/// rebuilding the content would remove `NavigationDismissProbe` from its parent, which
+/// reads as a pop and ends the trip session. Only leaf values follow it here.
+private struct TripDetailPushedBack: ViewModifier {
+    let isPushed: Bool
+    let action: () -> Void
+
+    @Environment(\.milehoundLayout) private var layout
+    @Bindable private var chrome = SideColumnChromeState.shared
+
+    /// Trailing side tab column whose capsule cannot hold Back (landscape book, a turn).
+    /// iOS parks the system back beside that column, and next to Share, map and bell it
+    /// falls into the "…" overflow. A leading glass back stays visible instead.
+    /// A leading column is the opposite: iOS parks the leading item in it, where the
+    /// system back draws as a chevron but a custom item becomes "…". It keeps the system back.
+    private var drawsLeadingBack: Bool {
+        guard isPushed, let bar = chrome.tabBarFrame,
+              SideColumnChromeResolver.isSideTabBar(bar) else { return false }
+        let window = chrome.windowSize
+        guard window.width > 1 else { return false }
+        let columnOnTrailingEdge = bar.midX > window.width / 2
+        return columnOnTrailingEdge && !chrome.parksDetailBack(layout: layout)
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            // On a side tab column (open Duo, closed cover) iOS parks the bar's back
+            // under the bell capsule; this moves it into the capsule instead.
+            content
+                .sideColumnDetailBack(hidesBarBack: drawsLeadingBack, enabled: isPushed)
+                .background {
+                    if drawsLeadingBack {
+                        NavigationInteractivePopEnabler()
+                    }
+                }
+                .toolbar {
+                    if drawsLeadingBack {
+                        ToolbarItem(placement: .topBarLeading) {
+                            GlassToolbarBackButton(action: action)
+                                .accessibilityIdentifier("tripDetail.back")
+                        }
+                        .hideSharedToolbarBackgroundIfAvailable()
+                    }
+                }
+        } else {
+            content
+                .navigationBarBackButtonHidden(isPushed)
+                .background {
+                    if isPushed {
+                        NavigationInteractivePopEnabler()
+                    }
+                }
+                .toolbar {
+                    if isPushed {
+                        ToolbarItem(placement: .topBarLeading) {
+                            GlassToolbarBackButton(action: action)
+                        }
+                        .hideSharedToolbarBackgroundIfAvailable()
+                    }
+                }
+        }
+    }
 }

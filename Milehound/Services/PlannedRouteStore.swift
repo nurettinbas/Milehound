@@ -70,10 +70,31 @@ struct MapKitDrivingRouteProvider: DrivingRouteProviding {
             coordinates: coordinates.filter { CLLocationCoordinate2DIsValid($0) },
             distanceMeters: route.distance,
             expectedTravelTime: route.expectedTravelTime,
-            steps: route.steps.map {
-                RouteStep(instruction: $0.instructions, distanceMeters: $0.distance)
-            }
+            steps: Self.steps(route.steps)
         )
+    }
+
+    /// Each step with the junction its instruction describes (the end of its line) and the real bend
+    /// there, from this step's road onto the next one's.
+    static func steps(_ mapSteps: [MKRoute.Step]) -> [RouteStep] {
+        let lines = mapSteps.map { coordinates(of: $0.polyline) }
+        return mapSteps.indices.map { index in
+            let line = lines[index]
+            let next = index + 1 < lines.count ? lines[index + 1] : []
+            return RouteStep(
+                instruction: mapSteps[index].instructions,
+                distanceMeters: mapSteps[index].distance,
+                at: line.last,
+                turnAngle: line.isEmpty || next.isEmpty ? nil : ManeuverGeometry.turnAngle(incoming: line, outgoing: next)
+            )
+        }
+    }
+
+    private static func coordinates(of polyline: MKPolyline) -> [CLLocationCoordinate2D] {
+        guard polyline.pointCount > 0 else { return [] }
+        var result = Array(repeating: kCLLocationCoordinate2DInvalid, count: polyline.pointCount)
+        polyline.getCoordinates(&result, range: NSRange(location: 0, length: result.count))
+        return result.filter { CLLocationCoordinate2DIsValid($0) }
     }
 }
 
@@ -125,6 +146,8 @@ final class PlannedRouteStore {
     private(set) var isRerouting = false
     /// Next Apple maneuver and the distance until it. Memory only, same as the route.
     private(set) var upcomingManeuver: UpcomingManeuver?
+    /// Approach beats for the next junction: prepare, the ten-slice fill, the turn moment.
+    private(set) var turnApproach = TurnApproachState()
 
     /// Change stamp for the MapKit coordinator (read on display ticks, not in a body).
     @ObservationIgnored private(set) var version = 0
@@ -143,6 +166,21 @@ final class PlannedRouteStore {
     /// When `remainingTravelTime` was last written. The chip counts down from there between fixes.
     @ObservationIgnored private var etaAnchoredAt: Date?
     @ObservationIgnored private var etaRecalcTask: Task<Void, Never>?
+    @ObservationIgnored private var approachTracker = TurnApproach.Tracker()
+    @ObservationIgnored private var approachTickTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSpeed: CLLocationSpeed = 0
+    /// Bumps with every new route, so step indices from two routes never match.
+    @ObservationIgnored private var routeGeneration = 0
+    /// Keeps the car on its own stretch of the route where the line passes near itself.
+    @ObservationIgnored private var matcher = RouteMatcher()
+    /// Each step's junction on the display line; empty when the provider gave no step geometry.
+    @ObservationIgnored private var stepAnchors: [RouteStepAnchors.Anchor] = []
+    /// The last junction the car has confirmed leaving; -1 before the first. Only moves forward on one route.
+    @ObservationIgnored private var passedStep = -1
+    /// The car's place on the display line from the last matched fix.
+    @ObservationIgnored private var matchedAlong: CLLocationDistance?
+    @ObservationIgnored private var lastCourse: CLLocationDirection = -1
+    @ObservationIgnored private var lastOffRoute: CLLocationDistance?
 
     var hasDestination: Bool { destination != nil }
 
@@ -164,12 +202,14 @@ final class PlannedRouteStore {
         self.destination = destination
         route = nil
         cumulative = []
+        resetGuidance()
         remainingMeters = nil
         remainingTravelTime = nil
         etaAnchoredAt = nil
         showsRecalculatingETA = false
         etaRecalcTask?.cancel()
         upcomingManeuver = nil
+        resetTurnApproach()
         offRouteStreak = 0
         reroutedThisDeparture = false
         missedTurn = false
@@ -177,6 +217,9 @@ final class PlannedRouteStore {
         lastRequestAt = nil
         status = .loading
         bumpVersion()
+        #if DEBUG
+        RouteTraceRecorder.shared.begin(destination: destination.coordinate, now: now())
+        #endif
         let start = origin.flatMap { CLLocationCoordinate2DIsValid($0) ? $0 : nil } ?? lastVehicle
         if let start {
             request(from: start)
@@ -190,12 +233,14 @@ final class PlannedRouteStore {
         destination = nil
         route = nil
         cumulative = []
+        resetGuidance()
         remainingMeters = nil
         remainingTravelTime = nil
         etaAnchoredAt = nil
         showsRecalculatingETA = false
         etaRecalcTask?.cancel()
         upcomingManeuver = nil
+        resetTurnApproach()
         offRouteStreak = 0
         reroutedThisDeparture = false
         missedTurn = false
@@ -203,6 +248,9 @@ final class PlannedRouteStore {
         lastRequestAt = nil
         lastVehicle = nil
         status = .idle
+        #if DEBUG
+        RouteTraceRecorder.shared.end()
+        #endif
         if hadContent {
             bumpVersion()
         }
@@ -217,7 +265,17 @@ final class PlannedRouteStore {
     ) {
         guard CLLocationCoordinate2DIsValid(vehicle) else { return }
         lastVehicle = vehicle
+        if speed >= 0 { lastSpeed = speed }
         guard let destination else { return }
+        #if DEBUG
+        defer {
+            RouteTraceRecorder.shared.fix(
+                vehicle: vehicle, course: course, speed: speed, now: now(),
+                along: matchedAlong, offRoute: lastOffRoute, passed: passedStep,
+                shown: upcomingManeuver, phase: turnApproach.phase, missedTurn: missedTurn
+            )
+        }
+        #endif
 
         if PlannedRouteProgress.hasArrived(vehicle: vehicle, destination: destination.coordinate) {
             clear()
@@ -231,11 +289,21 @@ final class PlannedRouteStore {
             return
         }
 
-        guard let measure = PlannedRouteProgress.measure(
+        lastCourse = course
+        guard let match = matcher.match(
             vehicle: vehicle,
-            along: route.coordinates,
+            course: course,
+            speed: speed,
+            now: now(),
+            coordinates: route.coordinates,
             cumulative: cumulative
         ) else { return }
+        let measure = match.measure
+        lastOffRoute = measure.offRouteMeters
+        if measure.offRouteMeters <= PlannedRouteProgress.offRouteMeters {
+            matchedAlong = match.along
+            advancePassedSteps(along: match.along, course: course, speed: speed)
+        }
 
         let headingMiss = PlannedRouteProgress.missedTheTurn(
             course: course,
@@ -256,6 +324,7 @@ final class PlannedRouteStore {
         if confirmed {
             missedTurn = true
         }
+        defer { refreshTurnApproach() }
         guard requestTask == nil, confirmed else {
             refreshForTraffic(from: vehicle)
             return
@@ -354,6 +423,9 @@ final class PlannedRouteStore {
             }
             return
         }
+        #if DEBUG
+        RouteTraceRecorder.shared.route(fetched)
+        #endif
         let display = FrequentRouteRoadPathCache.decimate(valid, maxCount: Self.maxDisplayPoints)
         let next = DrivingRoute(
             coordinates: display,
@@ -364,17 +436,35 @@ final class PlannedRouteStore {
             steps: fetched.steps
         )
         route = next
+        routeGeneration &+= 1
         cumulative = PlannedRouteProgress.cumulativeDistances(display)
+        resetGuidance()
+        stepAnchors = RouteStepAnchors.anchors(
+            steps: next.steps,
+            coordinates: display,
+            cumulative: cumulative,
+            routeMeters: next.distanceMeters
+        )
         status = .ready
         offRouteStreak = 0
         missedTurn = false
         isRerouting = false
         let from = lastVehicle ?? origin
-        if let measure = PlannedRouteProgress.measure(vehicle: from, along: display, cumulative: cumulative) {
-            applyRemaining(measure.remainingMeters, route: next)
+        if let match = matcher.match(
+            vehicle: from,
+            course: lastCourse,
+            speed: lastSpeed,
+            now: now(),
+            coordinates: display,
+            cumulative: cumulative
+        ) {
+            matchedAlong = match.along
+            advancePassedSteps(along: match.along, course: lastCourse, speed: lastSpeed)
+            applyRemaining(match.measure.remainingMeters, route: next)
         } else {
             applyRemaining(next.distanceMeters, route: next)
         }
+        refreshTurnApproach()
         bumpVersion()
     }
 
@@ -402,11 +492,86 @@ final class PlannedRouteStore {
                 noteETAIncreased()
             }
         }
-        let traveled = max(0, route.distanceMeters - roadMeters)
-        let next = PlannedRouteProgress.upcomingManeuver(traveledMeters: traveled, steps: route.steps)
+        var next: UpcomingManeuver?
+        if !stepAnchors.isEmpty, let matchedAlong {
+            next = PlannedRouteProgress.upcomingManeuver(
+                along: matchedAlong,
+                anchors: stepAnchors,
+                passed: passedStep,
+                steps: route.steps
+            )
+        }
+        if next == nil {
+            // No step geometry, or nothing spoken after the last junction: the step-length reading.
+            let traveled = max(0, route.distanceMeters - roadMeters)
+            next = PlannedRouteProgress.upcomingManeuver(traveledMeters: traveled, steps: route.steps)
+        }
         if upcomingManeuver != next {
             upcomingManeuver = next
         }
+    }
+
+    private func resetGuidance() {
+        lastOffRoute = nil
+        matcher.reset()
+        stepAnchors = []
+        passedStep = -1
+        matchedAlong = nil
+    }
+
+    /// Moves `passedStep` past every junction the car has really left behind.
+    private func advancePassedSteps(along: CLLocationDistance, course: CLLocationDirection, speed: CLLocationSpeed) {
+        guard !stepAnchors.isEmpty else { return }
+        while passedStep + 1 < stepAnchors.count - 1,
+              RouteStepAnchors.hasPassed(stepAnchors[passedStep + 1], along: along, course: course, speed: speed) {
+            passedStep += 1
+        }
+    }
+
+    /// Feeds the fix to the approach machine and wakes it for the moment and the settle.
+    private func refreshTurnApproach() {
+        approachTracker.update(
+            maneuver: upcomingManeuver,
+            routeKey: routeGeneration,
+            speed: lastSpeed,
+            blocked: missedTurn || isRerouting,
+            now: now()
+        )
+        publishTurnApproach()
+    }
+
+    private func publishTurnApproach() {
+        if turnApproach != approachTracker.state {
+            turnApproach = approachTracker.state
+        }
+        scheduleApproachTick()
+    }
+
+    private func scheduleApproachTick() {
+        approachTickTask?.cancel()
+        approachTickTask = nil
+        guard let deadline = approachTracker.nextDeadline else { return }
+        let wait = max(0, deadline.timeIntervalSince(now()))
+        approachTickTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled else { return }
+            self.approachTracker.tick(now: max(self.now(), deadline))
+            self.publishTurnApproach()
+        }
+    }
+
+    private func resetTurnApproach() {
+        approachTickTask?.cancel()
+        approachTickTask = nil
+        approachTracker.reset()
+        if turnApproach != approachTracker.state {
+            turnApproach = approachTracker.state
+        }
+    }
+
+    /// Tests and previews: put the card in one approach beat without driving there.
+    func setTurnApproachForPreview(_ state: TurnApproachState) {
+        turnApproach = state
     }
 
     private func cancelRequest() {

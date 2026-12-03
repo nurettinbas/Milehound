@@ -62,6 +62,10 @@ enum L10n {
     static var tripStartedAt: String { string("trip.started_at") }
     static var tripEndedAt: String { string("trip.ended_at") }
     static var tripDetailTitle: String { string("trip.detail.title") }
+    static var tripDetailSheetExpand: String { string("trip.detail.sheet.expand") }
+    static var tripDetailSheetCollapse: String { string("trip.detail.sheet.collapse") }
+    static var tripDetailSheetRestValue: String { string("trip.detail.sheet.value.rest") }
+    static var tripDetailSheetFullValue: String { string("trip.detail.sheet.value.full") }
     static var tripPointStart: String { string("trip.point.start") }
     static var tripPointEnd: String { string("trip.point.end") }
     static var tripPointStop: String { string("trip.point.stop") }
@@ -749,6 +753,14 @@ enum L10n {
     static func placeSuggestionVisits(_ count: Int) -> String {
         let format = string("place.suggestion.visits")
         return String(format: format, count)
+    }
+
+    /// Trip count under a saved place in the destination sheet. One vs many, English and Turkish.
+    static func destinationSheetTrips(_ count: Int) -> String {
+        if count == 1 {
+            return string("recording.live_map.destination.sheet.trip.one")
+        }
+        return String(format: string("recording.live_map.destination.sheet.trips"), count)
     }
 
     /// Trip-list strip. The numbers are a rolling 7×24 hours, not the calendar week.

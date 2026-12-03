@@ -54,6 +54,18 @@ enum MilehoundMotion {
     static let liveMapHintPop = Animation.spring(response: 0.48, dampingFraction: 0.72)
     /// Live-map CTA collapse back to the icon chip.
     static let liveMapHintCollapse = Animation.spring(response: 0.40, dampingFraction: 0.86)
+    /// Route card grows into the approach plate for the next junction. Same energy as the hint pop, a touch firmer.
+    static let turnApproachExpand = Animation.spring(response: 0.46, dampingFraction: 0.78)
+    /// Plate returns to the thin banner after the junction.
+    static let turnApproachSettle = Animation.spring(response: 0.42, dampingFraction: 0.9)
+    /// One slice of the approach fill pours in from the leading edge.
+    static let turnSliceFill = Animation.spring(response: 0.35, dampingFraction: 0.82)
+    /// The turn moment glyph rises out of the card and back.
+    static let turnMoment = Animation.spring(response: 0.5, dampingFraction: 0.74)
+    /// Arrow flow inside the glyph: prepare loops slowly, expanded faster, the moment once.
+    static let turnGlyphPreparePeriod: TimeInterval = 2.0
+    static let turnGlyphExpandedPeriod: TimeInterval = 1.2
+    static let turnGlyphMomentFlow: TimeInterval = 0.7
     /// Vehicle photo framing settle (rotate / expand inline controls).
     static let photoSettle = Animation.spring(response: 0.34, dampingFraction: 0.86)
     /// Side actions spawn from the photo hero.
@@ -395,6 +407,16 @@ enum MilehoundHaptics {
 
     static func destructive() {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+    }
+
+    /// The route card grows for the next junction.
+    static func turnApproach() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// The junction is here.
+    static func turnMoment() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     /// One haptic phrase per toast. Compound styles stagger so the impact is not swallowed by the notification.

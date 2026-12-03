@@ -2,81 +2,89 @@ import CoreLocation
 import Foundation
 
 /// One Apple driving step. The instruction is Apple's text; the distance is that step's length.
+///
+/// MapKit's instruction describes what to do at the **end** of the step's line: "Take exit 15",
+/// 2 312 m, means drive 2 312 m, then take the exit. (Recorded drives show it: the bend at the end of
+/// each step's line matches that step's own instruction, never the next one's.)
 struct RouteStep: Equatable, Sendable {
     var instruction: String
     var distanceMeters: CLLocationDistance
+    /// The junction this instruction describes: the last point of the step's line. Nil from providers without geometry.
+    var maneuverLatitude: Double?
+    var maneuverLongitude: Double?
+    /// Signed bend at that junction, from this step's road onto the next one's, degrees, positive to the right.
+    var turnAngle: Double?
+
+    init(
+        instruction: String,
+        distanceMeters: CLLocationDistance,
+        at maneuver: CLLocationCoordinate2D? = nil,
+        turnAngle: Double? = nil
+    ) {
+        self.instruction = instruction
+        self.distanceMeters = distanceMeters
+        self.maneuverLatitude = maneuver?.latitude
+        self.maneuverLongitude = maneuver?.longitude
+        self.turnAngle = turnAngle
+    }
+
+    var maneuver: CLLocationCoordinate2D? {
+        guard let maneuverLatitude, let maneuverLongitude else { return nil }
+        return CLLocationCoordinate2D(latitude: maneuverLatitude, longitude: maneuverLongitude)
+    }
+}
+
+/// A maneuver shortly after the next one ("Then keep left"), shown as a small chip.
+struct FollowingManeuver: Equatable, Sendable {
+    var kind: ManeuverKind
+    /// From the next maneuver to this one.
+    var gapMeters: CLLocationDistance
+
+    /// Closer than this, the second junction arrives right after the first: it is shown louder and
+    /// stays up through the turn moment so it is never a surprise.
+    static let closeGapMeters: CLLocationDistance = 60
+
+    var isClose: Bool { gapMeters < Self.closeGapMeters }
 }
 
 /// The next maneuver to show, and how far it is. Not a button.
 struct UpcomingManeuver: Equatable, Sendable {
     var distanceMeters: CLLocationDistance
     var instruction: String
+    var kind: ManeuverKind
+    /// Index into the route's steps. Identifies the junction across fixes.
+    var stepIndex: Int
+    var latitude: Double?
+    var longitude: Double?
+    var then: FollowingManeuver?
+
+    init(
+        distanceMeters: CLLocationDistance,
+        instruction: String,
+        kind: ManeuverKind? = nil,
+        stepIndex: Int = 0,
+        coordinate: CLLocationCoordinate2D? = nil,
+        then: FollowingManeuver? = nil
+    ) {
+        self.distanceMeters = distanceMeters
+        self.instruction = instruction
+        self.kind = kind ?? ManeuverClassifier.kind(for: instruction, turnAngle: nil)
+        self.stepIndex = stepIndex
+        self.latitude = coordinate?.latitude
+        self.longitude = coordinate?.longitude
+        self.then = then
+    }
+
+    var coordinate: CLLocationCoordinate2D? {
+        guard let latitude, let longitude else { return nil }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
 }
 
-/// SF Symbol for Apple's maneuver sentence. The text is localized, so the match
-/// covers English and Turkish after folding accents.
+/// SF Symbol for Apple's maneuver sentence. Kept for the legacy notices; the card draws `ManeuverGlyph`.
 enum ManeuverIcon {
     static func systemImage(for instruction: String) -> String {
-        let text = folded(instruction)
-        if isUTurn(text) {
-            return side(of: text) == .right ? "arrow.uturn.right" : "arrow.uturn.left"
-        }
-        if text.contains("roundabout") || text.contains("kavsak") {
-            return side(of: text) == .left
-                ? "arrow.triangle.turn.up.left.circle"
-                : "arrow.triangle.turn.up.right.circle"
-        }
-        if text.contains("arriv") || text.contains("destination") || text.contains("varis") || text.contains("hedef") {
-            return "flag.checkered"
-        }
-        if text.contains("merge") || text.contains("katil") {
-            return "arrow.triangle.merge"
-        }
-        let turn = side(of: text)
-        let slight = text.contains("bear") || text.contains("slight") || text.contains("keep ")
-            || text.contains("hafif") || text.contains("sap")
-        let exit = text.contains("exit") || text.contains("ramp") || text.contains("cikis")
-        if slight || exit {
-            switch turn {
-            case .left: return "arrow.up.left"
-            case .right: return "arrow.up.right"
-            case nil: return exit ? "arrow.up.right" : "arrow.up"
-            }
-        }
-        switch turn {
-        case .left: return "arrow.turn.up.left"
-        case .right: return "arrow.turn.up.right"
-        case nil: return "arrow.up"
-        }
-    }
-
-    private enum Side { case left, right }
-
-    private static func folded(_ instruction: String) -> String {
-        instruction
-            .lowercased(with: Locale(identifier: "tr_TR"))
-            .replacingOccurrences(of: "ı", with: "i")
-            .replacingOccurrences(of: "ğ", with: "g")
-            .replacingOccurrences(of: "ü", with: "u")
-            .replacingOccurrences(of: "ş", with: "s")
-            .replacingOccurrences(of: "ö", with: "o")
-            .replacingOccurrences(of: "ç", with: "c")
-            .folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
-    }
-
-    private static func isUTurn(_ text: String) -> Bool {
-        text.contains("u-turn") || text.contains("u turn") || text.contains("uturn")
-            || text.contains("u don") || text.contains("geri don")
-    }
-
-    private static func side(of text: String) -> Side? {
-        if text.contains("left") || text.contains("sola") || text.contains("links") || text.contains("gauche") {
-            return .left
-        }
-        if text.contains("right") || text.contains("saga") || text.contains("rechts") || text.contains("droite") {
-            return .right
-        }
-        return nil
+        ManeuverClassifier.kind(for: instruction, turnAngle: nil).systemImage
     }
 }
 
@@ -233,31 +241,81 @@ enum PlannedRouteProgress {
     /// The last step names itself. Empty Apple text is skipped. Distance is rounded to 10 m.
     static func upcomingManeuver(traveledMeters: CLLocationDistance, steps: [RouteStep]) -> UpcomingManeuver? {
         guard !steps.isEmpty else { return nil }
-        var starts: [CLLocationDistance] = []
-        starts.reserveCapacity(steps.count)
+        // Each instruction happens where its step ends.
+        var ends: [CLLocationDistance] = []
+        ends.reserveCapacity(steps.count)
         var cursor: CLLocationDistance = 0
         for step in steps {
-            starts.append(cursor)
             cursor += max(0, step.distanceMeters)
+            ends.append(cursor)
         }
         let traveled = min(max(0, traveledMeters), cursor)
-        var index = 0
-        for candidate in steps.indices where starts[candidate] <= traveled {
-            index = candidate
+        func spoken(_ index: Int) -> Bool {
+            !steps[index].instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        let spoken = steps.indices.dropFirst(index + 1).first {
-            !steps[$0].instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        let chosen = spoken ?? index
+        // The first spoken junction not yet reached; past the last one, the last spoken step (arrival).
+        guard let chosen = steps.indices.first(where: { spoken($0) && ends[$0] >= traveled })
+            ?? steps.indices.last(where: spoken)
+        else { return nil }
         let text = steps[chosen].instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        let target = spoken == nil ? cursor : starts[chosen]
-        let distance = max(0, target - traveled)
+        let distance = max(0, ends[chosen] - traveled)
+        return maneuver(chosen: chosen, distance: distance, text: text, steps: steps) { ends[$0] }
+    }
+
+    /// Shared tail: classify the chosen step and attach a close follow-up.
+    private static func maneuver(
+        chosen: Int,
+        distance: CLLocationDistance,
+        text: String,
+        steps: [RouteStep],
+        position: (Int) -> CLLocationDistance
+    ) -> UpcomingManeuver {
+        var then: FollowingManeuver?
+        if let after = steps.indices.dropFirst(chosen + 1).first(where: {
+            !steps[$0].instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
+            let gap = position(after) - position(chosen)
+            if gap <= followingManeuverWindow {
+                then = FollowingManeuver(
+                    kind: ManeuverClassifier.kind(
+                        for: steps[after].instruction,
+                        turnAngle: steps[after].turnAngle,
+                        isLast: after == steps.count - 1
+                    ),
+                    gapMeters: (gap / 10).rounded() * 10
+                )
+            }
+        }
         return UpcomingManeuver(
             distanceMeters: (distance / 10).rounded() * 10,
-            instruction: text
+            instruction: text,
+            kind: ManeuverClassifier.kind(for: text, turnAngle: steps[chosen].turnAngle, isLast: chosen == steps.count - 1),
+            stepIndex: chosen,
+            coordinate: steps[chosen].maneuver,
+            then: then
         )
     }
+
+    /// Anchored form: the car's place and every junction are on the same line, and the junction
+    /// ahead is the first spoken one after `passed` (the last junction the car has confirmed leaving,
+    /// -1 before the first). A fix that cuts a corner cannot skip ahead: only `passed` moves the card on.
+    static func upcomingManeuver(
+        along: CLLocationDistance,
+        anchors: [RouteStepAnchors.Anchor],
+        passed: Int,
+        steps: [RouteStep]
+    ) -> UpcomingManeuver? {
+        guard !steps.isEmpty, anchors.count == steps.count else { return nil }
+        guard let chosen = steps.indices.dropFirst(max(-1, passed) + 1).first(where: {
+            !steps[$0].instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return nil }
+        let text = steps[chosen].instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let distance = max(0, anchors[chosen].along - along)
+        return maneuver(chosen: chosen, distance: distance, text: text, steps: steps) { anchors[$0].along }
+    }
+
+    /// A second maneuver this close after the next one is announced with it.
+    static let followingManeuverWindow: CLLocationDistance = 150
 
     static func canRequest(lastRequestAt: Date?, now: Date, interval: TimeInterval = rerouteInterval) -> Bool {
         guard let lastRequestAt else { return true }

@@ -52,7 +52,7 @@ final class VehicleCareMigrationTests: XCTestCase {
         try context.save()
 
         XCTAssertEqual(try context.fetch(FetchDescriptor<VehicleSchedule>()).count, 1)
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 24)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 25)
     }
 
     func testTripDataSurvivesAlongsideCareModels() throws {
@@ -86,7 +86,7 @@ final class VehicleCareMigrationTests: XCTestCase {
         context.insert(VehicleFuelCalibration(vehicleID: vehicleID))
         try context.save()
         XCTAssertEqual(try context.fetch(FetchDescriptor<VehicleFuelCalibration>()).count, 1)
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 24)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 25)
     }
 
     func testSuccessorRecomputeUsesPreviousTripSoak() throws {
@@ -259,7 +259,7 @@ final class VehicleCareMigrationTests: XCTestCase {
             try context.save()
         }
 
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 24)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 25)
         let reopened = try ModelContainer(for: schema, configurations: ModelConfiguration(url: storeURL))
         let rows = try reopened.mainContext.fetch(
             FetchDescriptor<VehicleExpense>(sortBy: [SortDescriptor(\.amount)])

@@ -25,7 +25,8 @@ struct MilehoundShellToolbar: ViewModifier {
                     startCluster
                 }
             }
-            if !pageOwnsTrailing, sideCapsuleFrame == nil || !chrome.rootClear {
+            // The bell is in the bar exactly when the side-column capsule is not drawn.
+            if !pageOwnsTrailing, !chrome.drawsStatusCapsule {
                 ToolbarItem(placement: .topBarTrailing) {
                     statusPair
                 }
@@ -40,19 +41,6 @@ struct MilehoundShellToolbar: ViewModifier {
         } message: {
             Text(L10n.drivingSafetyNoticeMessage)
         }
-    }
-
-    /// Open Duo when the stack fits under the Wi-Fi. The window overlay draws it.
-    private var sideCapsuleFrame: CGRect? {
-        chrome.uprightDuoCapsuleFrame(buttonCount: capsuleButtonCount, layout: layout)
-    }
-
-    private var capsuleButtonCount: Int {
-        chrome.duoCapsuleButtonCount(
-            tripsTab: tabSelection.selectedTab == .trips,
-            splitPair: tabSelection.wideBookShowsPlusAndMerge,
-            singleTrailing: showsTripsTrailing
-        )
     }
 
     private var showsStart: Bool {
@@ -95,8 +83,14 @@ struct MilehoundShellToolbar: ViewModifier {
         }
     }
 
+    /// List actions (merge, new travel) belong to the Trips root. A pushed page covers
+    /// the root, and a detail page that owns the side-column back drops them, so a trip
+    /// detail never shows merge and bell plus back is the whole stack.
     private var showsTripsTrailing: Bool {
-        tabSelection.selectedTab == .trips && tabSelection.wideBookTrailingVisible
+        tabSelection.selectedTab == .trips
+            && tabSelection.wideBookTrailingVisible
+            && chrome.rootClear
+            && !chrome.showsSettingsDetailBack
     }
 
     private var tripsTrailingIdentifier: String {
@@ -138,18 +132,27 @@ struct DuoSideStatusCapsule: View {
     @Bindable private var tabSelection = TabSelection.shared
     @Bindable private var chrome = SideColumnChromeState.shared
 
+    /// List actions (merge, new travel) belong to the Trips root. A pushed page covers
+    /// the root, and a detail page that owns the side-column back drops them, so a trip
+    /// detail never shows merge and bell plus back is the whole stack.
     private var showsTripsTrailing: Bool {
-        tabSelection.selectedTab == .trips && tabSelection.wideBookTrailingVisible
+        tabSelection.selectedTab == .trips
+            && tabSelection.wideBookTrailingVisible
+            && chrome.rootClear
+            && !chrome.showsSettingsDetailBack
     }
 
     /// Trips sets the split flag and leaves it set when another tab is picked.
     private var showsSplitPair: Bool {
-        tabSelection.selectedTab == .trips && tabSelection.wideBookShowsPlusAndMerge
+        tabSelection.selectedTab == .trips
+            && tabSelection.wideBookShowsPlusAndMerge
+            && chrome.rootClear
+            && !chrome.showsSettingsDetailBack
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            MilehoundNotificationBell()
+            // On a detail page Back leads the stack and the bell sits under it.
             if chrome.showsSettingsDetailBack {
                 Button {
                     chrome.performSettingsDetailBack()
@@ -160,6 +163,7 @@ struct DuoSideStatusCapsule: View {
                 .accessibilityIdentifier("settings.detail.back")
                 .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .top)))
             }
+            MilehoundNotificationBell()
             if showsSplitPair {
                 splitAction(systemName: "plus", label: L10n.journalNew, identifier: SideColumnChromeID.newJournal) {
                     tabSelection.triggerNewJournal()

@@ -163,6 +163,39 @@ final class SideColumnChromeState {
     /// for a frame, so the capsule stays up until the root reads clear.
     private var poppingSettingsDetailOwner: UUID?
 
+    /// Detail pages on screen whose back lives in the bar (a pane root, or a pushed page
+    /// whose back cannot fit under the bell). The capsule would cover that back.
+    private var visibleDetailOwners: Set<UUID> = []
+    private(set) var detailPageVisible = false
+    /// What the window overlay actually draws. The toolbar copy of the bell follows this,
+    /// so the bell is in exactly one place: never both, never neither.
+    private(set) var drawsStatusCapsule = false
+
+    func setDetailVisible(_ visible: Bool, owner: UUID) {
+        if visible {
+            visibleDetailOwners.insert(owner)
+        } else {
+            visibleDetailOwners.remove(owner)
+        }
+        let any = !visibleDetailOwners.isEmpty
+        if detailPageVisible != any { detailPageVisible = any }
+    }
+
+    func setDrawsStatusCapsule(_ draws: Bool) {
+        guard drawsStatusCapsule != draws else { return }
+        drawsStatusCapsule = draws
+    }
+
+    /// Window frame of the capsule the overlay draws, nil when it is off. The column-cover
+    /// walk skips it: counting the capsule's own glass circles as clock/Wi-Fi pushed the
+    /// stack below itself, the capsule no longer fit, and the cached value kept it off.
+    private(set) var drawnCapsuleFrame: CGRect?
+
+    func setDrawnCapsuleFrame(_ frame: CGRect?) {
+        guard drawnCapsuleFrame != frame else { return }
+        drawnCapsuleFrame = frame
+    }
+
     /// The window overlay keeps the capsule while a Settings page owns the back or is popping.
     var holdsSideColumnCapsule: Bool {
         showsSettingsDetailBack || poppingSettingsDetailOwner != nil
@@ -309,6 +342,9 @@ extension SideColumnChromeState {
 private struct SideColumnDetailBack: ViewModifier {
     /// The page hides the bar back for its own reason too. One modifier owns the flag.
     var hidesBarBack: Bool
+    /// Off for a page that is not actually pushed (a pane root with its host's back).
+    /// A flag, not a conditional modifier, so flipping it never rebuilds the page.
+    var enabled: Bool = true
     var onBack: (@MainActor (_ pop: @escaping @MainActor () -> Void) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -318,7 +354,7 @@ private struct SideColumnDetailBack: ViewModifier {
     @State private var isVisible = false
 
     private var parksBackUnderBell: Bool {
-        isVisible && chrome.parksDetailBack(layout: layout)
+        enabled && isVisible && chrome.parksDetailBack(layout: layout)
     }
 
     func body(content: Content) -> some View {
@@ -333,9 +369,11 @@ private struct SideColumnDetailBack: ViewModifier {
                 sync()
             }
             .onChange(of: parksBackUnderBell) { _, _ in sync() }
+            .onChange(of: enabled) { _, _ in sync() }
     }
 
     private func sync() {
+        chrome.setDetailVisible(enabled && isVisible, owner: owner)
         if parksBackUnderBell {
             let onBack = onBack
             let dismiss = dismiss
@@ -358,8 +396,9 @@ extension View {
     /// Every pushed page under a tab uses this, or the side-column bell covers its back.
     func sideColumnDetailBack(
         hidesBarBack: Bool = false,
+        enabled: Bool = true,
         onBack: (@MainActor (_ pop: @escaping @MainActor () -> Void) -> Void)? = nil
     ) -> some View {
-        modifier(SideColumnDetailBack(hidesBarBack: hidesBarBack, onBack: onBack))
+        modifier(SideColumnDetailBack(hidesBarBack: hidesBarBack, enabled: enabled, onBack: onBack))
     }
 }

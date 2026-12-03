@@ -55,6 +55,9 @@ struct LiveFollowMapView: View {
     /// already runs during the hero flight so the landing cannot drift at speed.
     @State private var openSettled = false
     @State private var hudAnchorBox = RecordingCardAnchorBox()
+    /// HUD and route card on screen, for the card's height budget and the turn moment's free square.
+    @State private var hudFrameGlobal: CGRect = .zero
+    @State private var routeCardFrameGlobal: CGRect = .zero
     @State private var displayLink = DisplayLinkClock()
     @State private var pausePinCoordinates: [CLLocationCoordinate2D] = []
     @State private var wasPaused = false
@@ -173,8 +176,24 @@ struct LiveFollowMapView: View {
                         leadingInset: leadingChromeInset(safe: safe),
                         hudLeadingInset: hudLeadingInset(safe: safe),
                         gpsClearance: gpsCameraClearance(safe: safe),
-                        controlLift: duoCoverControlLift(safe: safe)
+                        controlLift: duoCoverControlLift(safe: safe),
+                        container: containerGlobal,
+                        puck: heroDest
                     )
+
+                    TurnMomentLayer(
+                        plannedRoute: recordingService.plannedRoute,
+                        isPaused: isPaused,
+                        isActive: openSettled && !isClosing,
+                        container: containerGlobal,
+                        cardFrame: routeCardFrameGlobal,
+                        hudFrame: hudFrameGlobal,
+                        puck: heroDest,
+                        hinge: momentHinge(in: geo.size),
+                        safe: safe,
+                        isPad: layout.layoutClass == .pad
+                    )
+                    .zIndex(2.5)
 
                     CardExpandBackSwipeStrip(
                         enabled: !isClosing,
@@ -318,7 +337,9 @@ struct LiveFollowMapView: View {
         leadingInset: CGFloat,
         hudLeadingInset: CGFloat,
         gpsClearance: CGFloat,
-        controlLift: CGFloat
+        controlLift: CGFloat,
+        container: CGRect,
+        puck: CGPoint
     ) -> some View {
         let hudBottom = pinsHUDToLeadingCorner
             ? LiveFollowPresentation.settledBottomPadding + (landscapeDuoCover ? 10 : 28)
@@ -391,7 +412,8 @@ struct LiveFollowMapView: View {
             destinationCard(
                 top: cardTop,
                 leading: cardLeading,
-                trailing: landscapeDuoCover ? 12 : 76
+                trailing: landscapeDuoCover ? 12 : 76,
+                heightBudget: routeCardHeightBudget(cardTop: cardTop, container: container, puck: puck)
             )
                 .opacity(chromeReveal)
                 .zIndex(2)
@@ -456,15 +478,25 @@ struct LiveFollowMapView: View {
 
     /// Closed landscape cover: the card sits on the trailing side, its right edge on Stop’s inset.
     @ViewBuilder
-    private func destinationCard(top: CGFloat, leading: CGFloat, trailing: CGFloat) -> some View {
+    private func destinationCard(
+        top: CGFloat,
+        leading: CGFloat,
+        trailing: CGFloat,
+        heightBudget: CGFloat?
+    ) -> some View {
         let card = LiveFollowRouteCard(
             plannedRoute: recordingService.plannedRoute,
             isCollapsed: $routeCardCollapsed,
-            collapsedAlignment: landscapeDuoCover ? .trailing : .leading
+            collapsedAlignment: landscapeDuoCover ? .trailing : .leading,
+            isPaused: isPaused,
+            heightBudget: heightBudget
         ) {
             setDestinationSheet(true)
         }
         .glassSheetZoomSource(id: LiveFollowDestinationSheet.zoomID, in: destinationZoom)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            if !frame.equalTo(routeCardFrameGlobal) { routeCardFrameGlobal = frame }
+        }
         if landscapeDuoCover {
             card
                 .containerRelativeFrame(.horizontal) { width, _ in
@@ -895,8 +927,37 @@ struct LiveFollowMapView: View {
         }
     }
 
+    /// From the card's top to the HUD (and, on the upright open Duo, to the hinge), less the gap.
+    /// Nil until the HUD has been measured; the card then keeps its own sizes.
+    private func routeCardHeightBudget(cardTop: CGFloat, container: CGRect, puck: CGPoint) -> CGFloat? {
+        guard hudFrameGlobal.height > 0, container.height > 0 else { return nil }
+        var floor = hudFrameGlobal.minY - container.minY
+        if placesBackInHeader {
+            floor = min(floor, container.height / 2 - GlassTokens.hingeGutter / 2)
+        }
+        // A short landscape screen: the card spans the centre column, so it stops above the car.
+        let card = routeCardFrameGlobal.offsetBy(dx: -container.minX, dy: -container.minY)
+        if card.width > 0, card.minX < puck.x, card.maxX > puck.x {
+            floor = min(floor, puck.y - RouteCardMetrics.puckClearance)
+        }
+        return max(0, floor - cardTop - RouteCardMetrics.obstacleGap)
+    }
+
+    /// The hinge inside the live map, when the map spans it: across the middle on the upright open Duo,
+    /// down the middle when the open Duo shows the map over both panes.
+    private func momentHinge(in size: CGSize) -> CGRect? {
+        if placesBackInHeader {
+            return CGRect(x: 0, y: size.height / 2 - GlassTokens.hingeGutter / 2, width: size.width, height: GlassTokens.hingeGutter)
+        }
+        if layout.layoutClass == .duoOpen, layout.isLandscape, !fillsPane {
+            return MilehoundLayoutResolver.hingeFrame(in: size)
+        }
+        return nil
+    }
+
     private func updateHUDAnchor(_ frame: CGRect) {
         guard frame.width > 0 else { return }
+        if !frame.equalTo(hudFrameGlobal) { hudFrameGlobal = frame }
         hudAnchorBox.value = RecordingCardAnchor(
             minX: frame.minX,
             minY: frame.minY,
@@ -1253,6 +1314,10 @@ struct LiveFollowRouteCard: View {
     @Binding var isCollapsed: Bool
     /// Where the circle rests inside the card's slot.
     var collapsedAlignment: Alignment = .leading
+    /// A paused trip keeps the card thin: no fill, no moment.
+    var isPaused: Bool = false
+    /// Room from the card's top to the first thing under it (HUD, hinge), gap included. Nil when unmeasured.
+    var heightBudget: CGFloat?
     var action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1260,7 +1325,39 @@ struct LiveFollowRouteCard: View {
     @Environment(\.shellPalette) private var shellPalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.glassForcesSolidPlate) private var forcesSolidPlate
     @Namespace private var morph
+
+    /// The approach beat the card shows. Follows the store through a flagged transaction,
+    /// because the live map cover turns plain animations off.
+    @State private var presented = TurnApproachState()
+    @State private var shownSlices = 0
+    @State private var momentStartedAt: Date?
+    @State private var cardWidth: CGFloat = 0
+
+    init(
+        plannedRoute: PlannedRouteStore,
+        isCollapsed: Binding<Bool>,
+        collapsedAlignment: Alignment = .leading,
+        isPaused: Bool = false,
+        heightBudget: CGFloat? = nil,
+        widthHint: CGFloat = 0,
+        action: @escaping () -> Void
+    ) {
+        self.plannedRoute = plannedRoute
+        self._isCollapsed = isCollapsed
+        self.collapsedAlignment = collapsedAlignment
+        self.isPaused = isPaused
+        self.heightBudget = heightBudget
+        self.action = action
+        // Reopening the map mid-approach starts on the current beat, not on a thin card that then grows.
+        let initial = isPaused ? TurnApproachState() : plannedRoute.turnApproach
+        self._presented = State(initialValue: initial)
+        self._shownSlices = State(initialValue: initial.slices)
+        self._cardWidth = State(initialValue: widthHint)
+    }
 
     private static let morphID = "liveMap.routeCard"
 
@@ -1269,8 +1366,52 @@ struct LiveFollowRouteCard: View {
     }
 
     /// Dark map glass is a mid blue plate; the palette tint disappears on it.
+    /// The approach plate is a deep tint, so everything on it is white.
     private var bannerInk: Color {
-        colorScheme == .dark ? Color.white : shellPalette.tintColor(for: colorScheme)
+        if onApproachPlate { return .white }
+        return colorScheme == .dark ? Color.white : shellPalette.tintColor(for: colorScheme)
+    }
+
+    /// The open card has become the deep approach plate.
+    private var onApproachPlate: Bool {
+        presented.isExpanded && !isCollapsed
+    }
+
+    /// The store's approach, held in cruise while paused, missed, or rerouting.
+    private var liveApproach: TurnApproachState {
+        var state = plannedRoute.turnApproach
+        if isPaused || plannedRoute.missedTurn || plannedRoute.isRerouting || plannedRoute.upcomingManeuver == nil {
+            if state.phase != .turnMoment || isPaused {
+                state.phase = .cruise
+                state.slices = 0
+            }
+        }
+        return state
+    }
+
+    private var typeScale: CGFloat {
+        switch dynamicTypeSize {
+        case .xSmall, .small, .medium, .large: return 1
+        case .xLarge: return 1.08
+        case .xxLarge: return 1.16
+        case .xxxLarge: return 1.24
+        default: return 1.36
+        }
+    }
+
+    private func metrics(hasThen: Bool) -> RouteCardMetrics {
+        RouteCardMetrics.resolve(
+            cardWidth: cardWidth > 1 ? cardWidth : 260,
+            heightBudget: heightBudget,
+            typeScale: typeScale,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+            hasThen: hasThen
+        )
+    }
+
+    /// Countdown and arrow keep moving between fixes only when nothing asks for stillness.
+    private var animatesApproach: Bool {
+        !reduceMotion && !forcesSolidPlate && !ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
     /// Taller than the old bottom card: padding and type both grow by this much.
@@ -1299,6 +1440,63 @@ struct LiveFollowRouteCard: View {
             }
             .frame(maxWidth: .infinity, alignment: collapsedAlignment)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - cardWidth) > 0.5 { cardWidth = width }
+        }
+        .onAppear {
+            presented = liveApproach
+            shownSlices = liveApproach.slices
+        }
+        .onChange(of: liveApproach) { old, new in
+            applyApproach(from: old, to: new)
+        }
+    }
+
+    /// Moves the card to the store's beat: a spring when the phase changes, one slice pour per new slice,
+    /// one haptic and one VoiceOver line when it grows, one firmer haptic at the junction.
+    private func applyApproach(from old: TurnApproachState, to new: TurnApproachState) {
+        let phaseChanged = old.phase != new.phase
+        if new.phase == .turnMoment, old.phase != .turnMoment {
+            momentStartedAt = Date()
+        } else if new.phase != .turnMoment {
+            momentStartedAt = nil
+        }
+        var phaseTransaction = Transaction(
+            animation: reduceMotion || !phaseChanged
+                ? nil
+                : (new.isExpanded ? MilehoundMotion.turnApproachExpand : MilehoundMotion.turnApproachSettle)
+        )
+        phaseTransaction[LiveFollowSheetTransition.self] = true
+        withTransaction(phaseTransaction) {
+            presented = new
+        }
+        if new.slices != shownSlices {
+            var sliceTransaction = Transaction(
+                animation: reduceMotion || new.slices < shownSlices ? nil : MilehoundMotion.turnSliceFill
+            )
+            sliceTransaction[LiveFollowSheetTransition.self] = true
+            withTransaction(sliceTransaction) {
+                shownSlices = new.slices
+            }
+        }
+        guard !UITestSupport.isEnabled else { return }
+        if new.expansionToken != old.expansionToken, new.phase == .expanded {
+            MilehoundHaptics.turnApproach()
+            announceApproach()
+        }
+        if new.momentToken != old.momentToken, new.phase == .turnMoment {
+            MilehoundHaptics.turnMoment()
+        }
+    }
+
+    private func announceApproach() {
+        guard UIAccessibility.isVoiceOverRunning, let maneuver = plannedRoute.upcomingManeuver else { return }
+        let line = String(
+            format: L10n.string("recording.live_map.route.approach.announcement"),
+            DateFormatters.formatManeuverDistance(maneuver.distanceMeters, locale: locale),
+            maneuver.kind.actionTitle
+        )
+        UIAccessibility.post(notification: .announcement, argument: line)
     }
 
     private func expandedCard(
@@ -1359,7 +1557,11 @@ struct LiveFollowRouteCard: View {
         rerouting: Bool,
         maneuver: UpcomingManeuver?
     ) -> some View {
-        VStack(spacing: 0) {
+        let approaching = onApproachPlate && maneuver != nil
+        let sizes = metrics(hasThen: maneuver?.then != nil)
+        let showsETA = !approaching || sizes.showsETA
+        return VStack(spacing: 0) {
+            if showsETA {
             Button {
                 MilehoundHaptics.selection()
                 action()
@@ -1384,15 +1586,28 @@ struct LiveFollowRouteCard: View {
             .padding(.horizontal, Self.cardInset)
             .padding(.top, Self.cardInset)
             .padding(.bottom, showsBanner ? 10 : 2)
+            .transition(.opacity)
+            }
             if showsBanner {
-                Rectangle()
-                    .fill(hudInk.opacity(0.14))
-                    .frame(height: 0.5)
-                    .padding(.horizontal, Self.cardInset)
-                banner(missed: missed, rerouting: rerouting, maneuver: maneuver)
-                    .padding(.horizontal, Self.cardInset)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
+                if showsETA {
+                    Rectangle()
+                        .fill(hudInk.opacity(0.14))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, Self.cardInset)
+                }
+                if approaching, let maneuver {
+                    approachPanel(maneuver: maneuver, metrics: sizes)
+                        .padding(.horizontal, Self.cardInset)
+                        .padding(.top, showsETA ? 10 : Self.cardInset)
+                        .padding(.bottom, 2)
+                        .transition(.opacity)
+                } else {
+                    banner(missed: missed, rerouting: rerouting, maneuver: maneuver, metrics: sizes)
+                        .padding(.horizontal, Self.cardInset)
+                        .padding(.top, 8)
+                        .padding(.bottom, 2)
+                        .transition(.opacity)
+                }
             }
             Button {
                 setCollapsed(true)
@@ -1404,6 +1619,7 @@ struct LiveFollowRouteCard: View {
             .accessibilityIdentifier("liveMap.route.collapse")
         }
         .frame(maxWidth: .infinity)
+        .background { approachFill(active: approaching) }
         .clipShape(shape)
         .liveMapHUDPlate(shape)
         .simultaneousGesture(
@@ -1493,7 +1709,8 @@ struct LiveFollowRouteCard: View {
     }
 
     private var hudInk: Color {
-        LiveFollowHUDInk.primary(scheme: colorScheme, palette: shellPalette, reduceTransparency: reduceTransparency)
+        if onApproachPlate { return .white }
+        return LiveFollowHUDInk.primary(scheme: colorScheme, palette: shellPalette, reduceTransparency: reduceTransparency)
     }
 
     /// Same tint disc as the destination row, inside one HUD glass plate. The glyph is the card's state.
@@ -1512,10 +1729,26 @@ struct LiveFollowRouteCard: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(Color.white)
+            } else if !missed, let maneuver {
+                ManeuverGlyph(
+                    kind: presented.phase == .turnMoment ? (presented.momentKind ?? maneuver.kind) : maneuver.kind,
+                    side: 24,
+                    ink: .white,
+                    roadInk: .white,
+                    motion: presented.isExpanded
+                        ? .loop(period: MilehoundMotion.turnGlyphExpandedPeriod)
+                        : (presented.phase == .prepare ? .loop(period: MilehoundMotion.turnGlyphPreparePeriod) : .still)
+                )
             } else {
                 Image(systemName: collapsedSymbol(content: content, missed: missed, maneuver: maneuver))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.white)
+            }
+        }
+        .overlay {
+            if presented.isExpanded {
+                ApproachSliceRing(filled: shownSlices, side: Self.collapsedDiscSide + 7, ink: hudInk)
+                    .transition(.opacity)
             }
         }
         return Button {
@@ -1566,7 +1799,7 @@ struct LiveFollowRouteCard: View {
         maneuver: UpcomingManeuver?
     ) -> String {
         if missed { return "arrow.turn.up.right" }
-        if let maneuver { return ManeuverIcon.systemImage(for: maneuver.instruction) }
+        if let maneuver { return maneuver.kind.systemImage }
         switch content {
         case .setDestination: return "flag.fill"
         case .offline: return "wifi.slash"
@@ -1595,62 +1828,103 @@ struct LiveFollowRouteCard: View {
     }
 
     @ViewBuilder
-    private func banner(missed: Bool, rerouting: Bool, maneuver: UpcomingManeuver?) -> some View {
+    private func banner(
+        missed: Bool,
+        rerouting: Bool,
+        maneuver: UpcomingManeuver?,
+        metrics: RouteCardMetrics
+    ) -> some View {
         VStack(spacing: 4) {
             if missed {
                 bannerRow(
                     L10n.string("recording.live_map.route.missed_turn"),
-                    systemImage: "arrow.turn.up.right",
-                    showsProgress: false,
-                    identifier: "liveMap.route.missed"
+                    leading: AnyView(symbolGlyph("arrow.turn.up.right", metrics: metrics)),
+                    identifier: "liveMap.route.missed",
+                    metrics: metrics
                 )
             }
             if rerouting {
                 bannerRow(
                     L10n.string("recording.live_map.route.rerouting"),
-                    systemImage: nil,
-                    showsProgress: true,
-                    identifier: "liveMap.route.rerouting"
+                    leading: AnyView(ProgressView().controlSize(.mini)),
+                    identifier: "liveMap.route.rerouting",
+                    metrics: metrics
                 )
             }
             if let maneuver {
-                bannerRow(
-                    String(
-                        format: L10n.string("recording.live_map.route.maneuver"),
-                        DateFormatters.formatManeuverDistance(maneuver.distanceMeters, locale: locale),
-                        maneuver.instruction
-                    ),
-                    systemImage: ManeuverIcon.systemImage(for: maneuver.instruction),
-                    showsProgress: false,
-                    identifier: "liveMap.route.maneuver",
-                    lineLimit: 2
-                )
+                if presented.phase == .prepare {
+                    prepareRow(maneuver: maneuver, metrics: metrics)
+                } else {
+                    bannerRow(
+                        String(
+                            format: L10n.string("recording.live_map.route.maneuver"),
+                            DateFormatters.formatManeuverDistance(maneuver.distanceMeters, locale: locale),
+                            maneuver.instruction
+                        ),
+                        leading: AnyView(
+                            ManeuverGlyph(kind: maneuver.kind, side: metrics.bannerGlyph, ink: bannerInk)
+                        ),
+                        identifier: "liveMap.route.maneuver",
+                        metrics: metrics,
+                        lineLimit: 2
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity)
     }
 
+    private func symbolGlyph(_ systemImage: String, metrics: RouteCardMetrics) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: metrics.bannerFont - 0.75, weight: .semibold))
+            .foregroundStyle(bannerInk)
+    }
+
+    /// 500 m out: same height as cruise, but the distance leads in bold and the arrow starts to flow.
+    private func prepareRow(maneuver: UpcomingManeuver, metrics: RouteCardMetrics) -> some View {
+        HStack(alignment: .center, spacing: Self.rowSpacing) {
+            ManeuverGlyph(
+                kind: maneuver.kind,
+                side: metrics.bannerGlyph,
+                ink: bannerInk,
+                motion: .loop(period: MilehoundMotion.turnGlyphPreparePeriod)
+            )
+            VStack(alignment: .leading, spacing: 0) {
+                Text(DateFormatters.formatManeuverDistance(maneuver.distanceMeters, locale: locale))
+                    .font(.system(size: metrics.bannerFont + 3, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Text(maneuver.kind.actionTitle)
+                    .font(.system(size: metrics.bannerFont - 1, weight: .semibold))
+                    .opacity(0.82)
+            }
+            .foregroundStyle(bannerInk)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            String(
+                format: L10n.string("recording.live_map.route.maneuver"),
+                DateFormatters.formatManeuverDistance(maneuver.distanceMeters, locale: locale),
+                maneuver.instruction
+            )
+        )
+        .accessibilityIdentifier("liveMap.route.maneuver")
+    }
+
     private func bannerRow(
         _ title: String,
-        systemImage: String?,
-        showsProgress: Bool,
+        leading: AnyView,
         identifier: String,
+        metrics: RouteCardMetrics,
         lineLimit: Int = 1
     ) -> some View {
         HStack(alignment: .center, spacing: Self.rowSpacing) {
-            Group {
-                if showsProgress {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 12 * heightScale, weight: .semibold))
-                        .foregroundStyle(bannerInk)
-                }
-            }
-            .frame(width: Self.glyphSide)
+            leading
+                .frame(width: metrics.bannerGlyph)
             Text(title)
-                .font(.system(size: 11 * heightScale + 2, weight: .semibold))
+                .font(.system(size: metrics.bannerFont, weight: .semibold))
                 .foregroundStyle(bannerInk)
                 .multilineTextAlignment(.leading)
                 .lineLimit(lineLimit)
@@ -1659,6 +1933,194 @@ struct LiveFollowRouteCard: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
+    }
+
+    // MARK: Approach plate
+
+    /// 100 m out (more at speed): the glyph leads, the distance counts down, the sentence stays readable.
+    @ViewBuilder
+    private func approachPanel(maneuver: UpcomingManeuver, metrics: RouteCardMetrics) -> some View {
+        let moment = presented.phase == .turnMoment
+        let kind = moment ? (presented.momentKind ?? maneuver.kind) : maneuver.kind
+        let motion: ManeuverGlyphMotion = if moment, let momentStartedAt {
+            .once(start: momentStartedAt, duration: MilehoundMotion.turnGlyphMomentFlow)
+        } else {
+            .loop(period: MilehoundMotion.turnGlyphExpandedPeriod)
+        }
+        let glyph = ManeuverGlyph(
+            kind: kind,
+            side: metrics.heroGlyph,
+            ink: .white,
+            roadInk: .white,
+            motion: motion
+        )
+        let headline = VStack(alignment: .leading, spacing: 0) {
+            approachDistance(moment: moment, metrics: metrics)
+            Text(kind.actionTitle)
+                .font(.system(size: metrics.actionFont, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(Color.white)
+
+        VStack(alignment: .leading, spacing: 6) {
+            switch metrics.layout {
+            case .stacked:
+                HStack(alignment: .center, spacing: 12) {
+                    glyph
+                    headline
+                    Spacer(minLength: 0)
+                }
+                if metrics.showsSentence, !moment {
+                    sentence(maneuver.instruction, metrics: metrics)
+                }
+            case .inline:
+                HStack(alignment: .center, spacing: 14) {
+                    glyph
+                    headline
+                        .fixedSize(horizontal: true, vertical: false)
+                    if metrics.showsSentence, !moment {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(width: 0.5, height: metrics.heroGlyph * 0.8)
+                        sentence(maneuver.instruction, metrics: metrics)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            if metrics.showsThen, let then = maneuver.then, !moment || then.isClose {
+                thenChip(then, metrics: metrics)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            moment
+                ? kind.actionTitle
+                : String(
+                    format: L10n.string("recording.live_map.route.maneuver"),
+                    DateFormatters.formatManeuverDistance(maneuver.distanceMeters, locale: locale),
+                    maneuver.instruction
+                )
+        )
+        .accessibilityIdentifier("liveMap.route.approach")
+    }
+
+    /// Whole metres between fixes, eased on by speed; the store only publishes 10 m steps.
+    @ViewBuilder
+    private func approachDistance(moment: Bool, metrics: RouteCardMetrics) -> some View {
+        let font = Font.system(size: metrics.distanceFont, weight: .bold, design: .rounded)
+        if moment {
+            Text(L10n.string("recording.live_map.maneuver.now"))
+                .font(font)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        } else {
+            let smooth = animatesApproach && presented.phase == .expanded
+            TimelineView(.animation(minimumInterval: 0.1, paused: !smooth)) { timeline in
+                let meters = smooth ? presented.estimatedDistance(at: timeline.date) : presented.fixDistance
+                Text(DateFormatters.formatManeuverDistance(meters.rounded(), locale: locale))
+                    .font(font)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+        }
+    }
+
+    private func sentence(_ text: String, metrics: RouteCardMetrics) -> some View {
+        Text(text)
+            .font(.system(size: metrics.sentenceFont, weight: .medium))
+            .foregroundStyle(Color.white.opacity(0.8))
+            .lineLimit(2)
+            .minimumScaleFactor(0.85)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// "Then keep left": a second junction close behind the first.
+    /// A close one (under 60 m) is louder: bolder words, a brighter capsule, and it stays through the moment.
+    private func thenChip(_ then: FollowingManeuver, metrics: RouteCardMetrics) -> some View {
+        HStack(spacing: 6) {
+            Text(L10n.string("recording.live_map.maneuver.then"))
+                .font(.system(size: 12, weight: then.isClose ? .bold : .semibold))
+                .foregroundStyle(Color.white.opacity(then.isClose ? 0.9 : 0.72))
+            ManeuverGlyph(kind: then.kind, side: then.isClose ? 20 : 18, ink: .white, roadInk: .white)
+            Text(then.kind.actionTitle)
+                .font(.system(size: then.isClose ? 13 : 12, weight: then.isClose ? .bold : .semibold))
+                .foregroundStyle(Color.white)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .padding(.horizontal, 10)
+        .frame(height: RouteCardMetrics.thenChipHeight)
+        .background(Capsule().fill(Color.white.opacity(then.isClose ? 0.28 : 0.16)))
+        .overlay {
+            if then.isClose {
+                Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("liveMap.route.then")
+    }
+
+    /// Deep theme plate, and ten slices that pour in from the leading edge as the junction nears.
+    @ViewBuilder
+    private func approachFill(active: Bool) -> some View {
+        if active {
+            let tint = shellPalette.atmosphere(for: colorScheme).tint
+            let grow: UnitPoint = layoutDirection == .rightToLeft ? .trailing : .leading
+            ZStack {
+                TurnFillPalette.plate(from: tint).color
+                    .opacity(reduceTransparency ? 1 : 0.96)
+                HStack(spacing: 0) {
+                    ForEach(0..<TurnApproach.sliceCount, id: \.self) { index in
+                        let filled = index < shownSlices
+                        TurnFillPalette.slice(from: tint, index: index, filled: shownSlices).color
+                            // A hairline seam between slices: the ten steps read, the plate stays calm.
+                            .overlay(alignment: grow == .leading ? .trailing : .leading) {
+                                if filled, index < shownSlices - 1 {
+                                    Color.white.opacity(0.07).frame(width: 0.5)
+                                }
+                            }
+                            .scaleEffect(x: filled ? 1 : 0.001, y: 1, anchor: grow)
+                            .opacity(filled ? 1 : 0)
+                    }
+                }
+            }
+            .transition(.opacity)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Ten segments around the collapsed disc: the approach fill when the card is folded away.
+struct ApproachSliceRing: View {
+    var filled: Int
+    var side: CGFloat
+    /// HUD ink: the ring sits on the glass plate around the disc, not on the disc.
+    var ink: Color
+
+    var body: some View {
+        let count = TurnApproach.sliceCount
+        let gap = 0.012
+        ZStack {
+            ForEach(0..<count, id: \.self) { index in
+                let start = Double(index) / Double(count) + gap
+                let end = Double(index + 1) / Double(count) - gap
+                Circle()
+                    .trim(from: start, to: end)
+                    .stroke(
+                        ink.opacity(index < filled ? 1 : 0.24),
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
+                    )
+            }
+        }
+        .rotationEffect(.degrees(-90))
+        .frame(width: side, height: side)
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1695,7 +2157,7 @@ struct LiveFollowRouteNotices: View {
                             DateFormatters.formatManeuverDistance(maneuver.distanceMeters),
                             maneuver.instruction
                         ),
-                        systemImage: ManeuverIcon.systemImage(for: maneuver.instruction),
+                        systemImage: maneuver.kind.systemImage,
                         showsProgress: false,
                         identifier: "liveMap.route.maneuver",
                         lineLimit: 2

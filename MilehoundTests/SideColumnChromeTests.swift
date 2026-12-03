@@ -354,6 +354,31 @@ final class SideColumnChromeTests: XCTestCase {
         XCTAssertNil(state.uprightDuoCapsuleFrame(buttonCount: 2, layout: pad))
     }
 
+    /// Closed cover, portrait, after a turn on a pushed trip: the bar back sits in the
+    /// tab column at y 174, apart from the tab tiles that start at 390.
+    @MainActor
+    func testIconStackIgnoresBackParkedAboveTheTabs() {
+        let back = CGRect(x: 394, y: 174, width: 48, height: 48)
+        let tiles = (0..<5).map { CGRect(x: 395, y: 390 + CGFloat($0) * 51, width: 44, height: 58) }
+        let stack = MilehoundTabBarCompact.largestContiguousStack([back] + tiles + [back.insetBy(dx: 5, dy: 5)])
+        XCTAssertEqual(stack?.minY ?? 0, 390, accuracy: 0.5)
+        XCTAssertEqual(stack?.maxY ?? 0, 390 + 4 * 51 + 58, accuracy: 0.5)
+
+        let placement = SideColumnChromeResolver.resolve(
+            metrics(
+                window: CGSize(width: 466, height: 678),
+                tabBar: stack,
+                safe: UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84),
+                buttons: 2,
+                status: 150
+            )
+        )
+        guard case .sideColumn(let frame, _) = placement else {
+            return XCTFail("Bell and back must stay in the column, not move to the toolbar")
+        }
+        XCTAssertEqual(frame.minY, 150 + gap, accuracy: 0.5)
+    }
+
     private func metrics(
         window: CGSize = CGSize(width: 900, height: 700),
         tabBar: CGRect?,

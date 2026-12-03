@@ -131,4 +131,97 @@ final class RecapCardExpandPresenterTests: XCTestCase {
         XCTAssertNotNil(MilehoundMotion.recapCardExpandOpen(reduceMotion: false))
         XCTAssertNotNil(MilehoundMotion.recapCardExpandClose(reduceMotion: true))
     }
+
+    // MARK: - Badge spotlight (notification entry)
+
+    private func badge(_ id: AchievementID, unlockedAgo seconds: TimeInterval?) -> AchievementDisplay {
+        AchievementDisplay(
+            id: id,
+            currentValue: 0,
+            unlockedAt: seconds.map { Date().addingTimeInterval(-$0) },
+            needsCelebration: false
+        )
+    }
+
+    func testSpotlightWaitsForSettledOpen() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: 60)]
+        model.requestSpotlight()
+        XCTAssertNil(model.beginSpotlightIfReady(isOpenSettled: false))
+        XCTAssertTrue(model.spotlightRequested)
+        XCTAssertNil(model.spotlightStartedAt)
+    }
+
+    /// Regression: a cold deep link opens the gallery before achievements load.
+    func testSpotlightWaitsForAchievementsThenStarts() {
+        let model = RecapExpandModel()
+        model.requestSpotlight()
+        XCTAssertNil(model.beginSpotlightIfReady(isOpenSettled: true))
+        XCTAssertTrue(model.spotlightRequested, "request must survive the empty first pass")
+
+        model.achievements = [
+            badge(.firstTrip, unlockedAgo: 86_400),
+            badge(.nightOwl, unlockedAgo: 60),
+            badge(.routesRegular, unlockedAgo: nil),
+        ]
+        let now = Date()
+        XCTAssertEqual(model.beginSpotlightIfReady(isOpenSettled: true, now: now), .nightOwl)
+        XCTAssertEqual(model.spotlightID, .nightOwl)
+        XCTAssertEqual(model.spotlightStartedAt, now)
+        XCTAssertFalse(model.spotlightRequested)
+    }
+
+    func testSpotlightIsOneShot() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: 60)]
+        model.requestSpotlight()
+        XCTAssertNotNil(model.beginSpotlightIfReady(isOpenSettled: true))
+        XCTAssertNil(model.beginSpotlightIfReady(isOpenSettled: true), "a reload mid-effect must not restart it")
+    }
+
+    func testSpotlightNeedsARequest() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: 60)]
+        XCTAssertNil(model.beginSpotlightIfReady(isOpenSettled: true))
+        XCTAssertNil(model.spotlightID)
+    }
+
+    func testSpotlightWithOnlyLockedBadgesKeepsWaiting() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: nil)]
+        model.requestSpotlight()
+        XCTAssertNil(model.beginSpotlightIfReady(isOpenSettled: true))
+        XCTAssertTrue(model.spotlightRequested)
+    }
+
+    func testEndSpotlightOnlyClearsItsOwnTarget() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: 60)]
+        model.requestSpotlight()
+        model.beginSpotlightIfReady(isOpenSettled: true)
+        model.endSpotlight(.nightOwl)
+        XCTAssertEqual(model.spotlightID, .firstTrip)
+        model.endSpotlight(.firstTrip)
+        XCTAssertNil(model.spotlightID)
+        XCTAssertNil(model.spotlightStartedAt)
+    }
+
+    func testPlainOpenClearsAPendingSpotlight() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: 60)]
+        model.requestSpotlight()
+        model.clearSpotlight()
+        XCTAssertNil(model.beginSpotlightIfReady(isOpenSettled: true))
+        XCTAssertNil(model.spotlightID)
+    }
+
+    func testRequestResetsAFinishedSpotlight() {
+        let model = RecapExpandModel()
+        model.achievements = [badge(.firstTrip, unlockedAgo: 60)]
+        model.requestSpotlight()
+        model.beginSpotlightIfReady(isOpenSettled: true)
+        model.requestSpotlight()
+        XCTAssertNil(model.spotlightStartedAt)
+        XCTAssertEqual(model.beginSpotlightIfReady(isOpenSettled: true), .firstTrip)
+    }
 }

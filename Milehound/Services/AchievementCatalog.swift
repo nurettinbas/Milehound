@@ -279,6 +279,8 @@ struct AchievementDisplay: Identifiable, Equatable, Sendable {
 
     static func listOrder(_ lhs: AchievementDisplay, _ rhs: AchievementDisplay) -> Bool {
         if lhs.isUnlocked != rhs.isUnlocked { return lhs.isUnlocked && !rhs.isUnlocked }
+        // Most recently unlocked first; locked (and same-instant unlocks) keep catalog order.
+        if let l = lhs.unlockedAt, let r = rhs.unlockedAt, l != r { return l > r }
         return lhs.id.sortOrder < rhs.id.sortOrder
     }
 }

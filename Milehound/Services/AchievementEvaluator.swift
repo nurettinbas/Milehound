@@ -486,3 +486,13 @@ enum AchievementStripPreview {
         achievements.filter(\.isUnlocked)
     }
 }
+
+/// Which badge the gallery spotlights when opened from an unlock notification.
+enum AchievementSpotlight {
+    static func target(in achievements: [AchievementDisplay]) -> AchievementID? {
+        achievements
+            .filter(\.isUnlocked)
+            .sorted(by: AchievementDisplay.listOrder)
+            .first?.id
+    }
+}

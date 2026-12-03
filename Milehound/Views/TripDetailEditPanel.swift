@@ -92,6 +92,21 @@ private struct FavoritePlaceSheetItem: Identifiable {
     }
 }
 
+/// Hooks that make the card grabber draggable between the rest and full detents.
+/// The parent owns the detent so the map chrome can follow the card.
+struct TripDetailPanelDetentControl {
+    var detent: TripDetailPanelDetent
+    /// Height of the container the card sits in (keyboard math needs it).
+    var containerHeight: CGFloat
+    /// Card height for the current detent, following the finger while dragging.
+    var detentHeight: CGFloat
+    var isDragging: Bool
+    var onDragChanged: (CGFloat) -> Void
+    /// Receives the predicted end translation.
+    var onDragEnded: (CGFloat) -> Void
+    var onSetDetent: (TripDetailPanelDetent) -> Void
+}
+
 /// Bottom edit sheet for trip detail. Owns keyboard / typing state so MapKit
 /// in the parent is not invalidated on every keystroke or keyboard frame.
 struct TripDetailEditPanel: View {
@@ -103,6 +118,8 @@ struct TripDetailEditPanel: View {
     let mapPeek: CGFloat
     /// Phone overlay keeps the sheet handle. A full page hides it so the pane does not look closable.
     var showsGrabber: Bool = true
+    /// Set where the card rests on a full-screen map. `nil` keeps the grabber decorative.
+    var detentControl: TripDetailPanelDetentControl?
     let reduceMotion: Bool
     let statCountProgress: [String: Double]
     let speedChartRevealProgress: Double
@@ -151,13 +168,22 @@ struct TripDetailEditPanel: View {
     }
 
     private var containerHeight: CGFloat {
+        if let detentControl { return detentControl.containerHeight }
         // Parent lays out by restHeight; recover full height for editing math.
         guard TripDetailKeyboardLayout.restHeightFraction > 0 else { return restHeight }
         return restHeight / TripDetailKeyboardLayout.restHeightFraction
     }
 
     private var panelHeight: CGFloat {
-        TripDetailKeyboardLayout.panelHeight(
+        if let detentControl {
+            return TripDetailPanelDetentLayout.panelHeight(
+                detentHeight: detentControl.detentHeight,
+                containerHeight: containerHeight,
+                isEditing: isEditing,
+                mapPeek: mapPeek
+            )
+        }
+        return TripDetailKeyboardLayout.panelHeight(
             containerHeight: containerHeight,
             isEditing: isEditing,
             mapPeek: mapPeek
@@ -346,6 +372,8 @@ struct TripDetailEditPanel: View {
 
     private var panelHeightAnimation: Animation? {
         if reduceMotion { return nil }
+        // The card follows the finger; the parent animates the snap.
+        if detentControl?.isDragging == true { return nil }
         return .easeOut(duration: max(0.15, keyboardAnimationDuration))
     }
 
@@ -400,14 +428,71 @@ struct TripDetailEditPanel: View {
         }
     }
 
+    @ViewBuilder
     private var panelGrabber: some View {
-        Capsule()
-            .fill(Color.secondary.opacity(0.35))
-            .frame(width: 36, height: 5)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            .accessibilityHidden(true)
+        if let detentControl {
+            draggableGrabber(detentControl)
+        } else {
+            Capsule()
+                .fill(Color.secondary.opacity(0.35))
+                .frame(width: 36, height: 5)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Same handle as the travel sheet: tap toggles, a vertical drag moves the card.
+    /// Only the handle strip takes the drag, so the scroll view below keeps its pan.
+    private func draggableGrabber(_ control: TripDetailPanelDetentControl) -> some View {
+        let isFull = control.detent == .full
+        return VStack(spacing: 0) {
+            Capsule()
+                .fill(Color.secondary.opacity(0.35))
+                .frame(width: 36, height: 5)
+            Image(systemName: "chevron.compact.up")
+                .font(.system(size: 11, weight: .semibold))
+                .glassTertiaryInk()
+                .rotationEffect(.degrees(isFull ? 180 : 0))
+                .animation(reduceMotion ? nil : MilehoundMotion.sheetRise, value: isFull)
+                .padding(.top, 4)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    guard abs(value.translation.height) >= TripDetailPanelDetentLayout.tapSlop else { return }
+                    control.onDragChanged(value.translation.height)
+                }
+                .onEnded { value in
+                    if abs(value.translation.height) < TripDetailPanelDetentLayout.tapSlop {
+                        dismissKeyboard()
+                        control.onSetDetent(isFull ? .rest : .full)
+                    } else {
+                        control.onDragEnded(value.predictedEndTranslation.height)
+                    }
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("tripDetail.sheet.grabber")
+        .accessibilityLabel(isFull ? L10n.tripDetailSheetCollapse : L10n.tripDetailSheetExpand)
+        .accessibilityValue(isFull ? L10n.tripDetailSheetFullValue : L10n.tripDetailSheetRestValue)
+        .accessibilityAction { control.onSetDetent(isFull ? .rest : .full) }
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                control.onSetDetent(.full)
+            case .decrement:
+                control.onSetDetent(.rest)
+            @unknown default:
+                break
+            }
+        }
     }
 
     private var detailPanelContent: some View {

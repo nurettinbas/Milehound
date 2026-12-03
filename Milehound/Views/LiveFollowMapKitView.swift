@@ -605,6 +605,8 @@ struct LiveFollowMapKitView: UIViewRepresentable {
         private var isApplyingCamera = false
         private var pinAnnotations: [String: LiveFollowPinAnnotation] = [:]
         private var puckAnnotation: LiveFollowPuckAnnotation?
+        private var maneuverAnnotation: LiveFollowManeuverAnnotation?
+        private var lastManeuverMarker: LiveFollowManeuverMarker?
         private var gestureRecognizersInstalled = false
         private var lastReportedPuckPoint: CGPoint?
         private var lastTipVehicle: CLLocationCoordinate2D?
@@ -792,6 +794,7 @@ struct LiveFollowMapKitView: UIViewRepresentable {
                 // a SwiftUI body pass (which cost a re-render + updateUIView per fix).
                 self.syncRouteIfNeeded(on: map)
                 self.syncPlannedRouteIfNeeded(on: map)
+                self.syncManeuverMarker(on: map)
                 self.updatePlannedAhead(vehicle: vehicle, on: map)
                 self.updateRouteTip(vehicle: vehicle, on: map)
                 CATransaction.commit()
@@ -873,6 +876,11 @@ struct LiveFollowMapKitView: UIViewRepresentable {
                     map.removeAnnotation(annotation)
                 }
                 pinAnnotations.removeAll()
+                if let maneuverAnnotation {
+                    map.removeAnnotation(maneuverAnnotation)
+                    self.maneuverAnnotation = nil
+                }
+                lastManeuverMarker = nil
                 return
             }
             let resume = drawingSuspended
@@ -1521,6 +1529,31 @@ struct LiveFollowMapKitView: UIViewRepresentable {
             return true
         }
 
+        /// Adds, moves, or drops the junction marker when the session's value changes.
+        func syncManeuverMarker(on map: MKMapView) {
+            guard !drawingSuspended else { return }
+            let next = session.maneuverMarker
+            guard next != lastManeuverMarker else { return }
+            lastManeuverMarker = next
+            guard let next else {
+                if let maneuverAnnotation {
+                    map.removeAnnotation(maneuverAnnotation)
+                    self.maneuverAnnotation = nil
+                }
+                return
+            }
+            if let maneuverAnnotation {
+                maneuverAnnotation.coordinate = next.coordinate
+                maneuverAnnotation.kind = next.kind
+                (map.view(for: maneuverAnnotation) as? LiveFollowManeuverAnnotationView)?
+                    .apply(kind: next.kind, plate: puckPlateColor, animates: !session.reduceMotion)
+            } else {
+                let annotation = LiveFollowManeuverAnnotation(marker: next)
+                maneuverAnnotation = annotation
+                map.addAnnotation(annotation)
+            }
+        }
+
         func syncPins(_ pins: [LiveFollowMapPin], on map: MKMapView) {
             let nextIDs = Set(pins.map(\.id))
             for (id, annotation) in pinAnnotations where !nextIDs.contains(id) {
@@ -1694,6 +1727,13 @@ struct LiveFollowMapKitView: UIViewRepresentable {
                 view.alpha = desiredPuckAlpha
                 view.isHidden = false
                 view.applyHeading(puck.headingDegrees, mapHeading: mapView.camera.heading, animated: false)
+                return view
+            }
+            if let marker = annotation as? LiveFollowManeuverAnnotation {
+                let reuse = "live-follow-maneuver"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: reuse) as? LiveFollowManeuverAnnotationView)
+                    ?? LiveFollowManeuverAnnotationView(annotation: marker, reuseIdentifier: reuse)
+                view.apply(kind: marker.kind, plate: puckPlateColor, animates: !session.reduceMotion)
                 return view
             }
             if let pin = annotation as? LiveFollowPinAnnotation {
@@ -2042,5 +2082,102 @@ final class LiveFollowPinAnnotationView: MKAnnotationView {
             case .destination: return L10n.string("recording.live_map.destination_pin")
             }
         }()
+    }
+}
+
+final class LiveFollowManeuverAnnotation: NSObject, MKAnnotation {
+    @objc dynamic var coordinate: CLLocationCoordinate2D
+    var kind: ManeuverKind
+
+    init(marker: LiveFollowManeuverMarker) {
+        self.coordinate = marker.coordinate
+        self.kind = marker.kind
+    }
+}
+
+/// Theme disc with the live junction glyph and one soft ring pulsing out of it.
+/// The pulse is a Core Animation loop on the render server; nothing ticks on the main thread.
+final class LiveFollowManeuverAnnotationView: MKAnnotationView {
+    private static let disc: CGFloat = 34
+    private static let frameSide: CGFloat = 64
+    private let plateView = UIView()
+    private let pulse = CAShapeLayer()
+    private var host: UIHostingController<ManeuverGlyph>?
+    private var appliedKind: ManeuverKind?
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        canShowCallout = false
+        collisionMode = .circle
+        displayPriority = .required
+        // Under the puck and the trip pins: it marks the road, it does not cover it.
+        zPriority = MKAnnotationViewZPriority(rawValue: 700)
+        frame = CGRect(x: 0, y: 0, width: Self.frameSide, height: Self.frameSide)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+
+        let center = CGPoint(x: Self.frameSide / 2, y: Self.frameSide / 2)
+        pulse.path = UIBezierPath(
+            arcCenter: .zero, radius: Self.disc / 2, startAngle: 0, endAngle: .pi * 2, clockwise: true
+        ).cgPath
+        pulse.position = center
+        pulse.fillColor = UIColor.clear.cgColor
+        pulse.lineWidth = 2.5
+        layer.addSublayer(pulse)
+
+        plateView.frame = CGRect(
+            x: (Self.frameSide - Self.disc) / 2, y: (Self.frameSide - Self.disc) / 2,
+            width: Self.disc, height: Self.disc
+        )
+        plateView.layer.cornerRadius = Self.disc / 2
+        plateView.layer.borderColor = UIColor.white.cgColor
+        plateView.layer.borderWidth = 2
+        plateView.layer.shadowColor = UIColor.black.cgColor
+        plateView.layer.shadowOpacity = 0.22
+        plateView.layer.shadowRadius = 4
+        plateView.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(plateView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func apply(kind: ManeuverKind, plate: UIColor, animates: Bool) {
+        plateView.backgroundColor = plate
+        pulse.strokeColor = plate.cgColor
+        if appliedKind != kind {
+            appliedKind = kind
+            let glyph = ManeuverGlyph(kind: kind, side: 24, ink: .white, roadInk: .white)
+            if let host {
+                host.rootView = glyph
+            } else {
+                let controller = UIHostingController(rootView: glyph)
+                controller.view.backgroundColor = .clear
+                controller.view.isUserInteractionEnabled = false
+                controller.view.frame = CGRect(x: (Self.disc - 24) / 2, y: (Self.disc - 24) / 2, width: 24, height: 24)
+                plateView.addSubview(controller.view)
+                host = controller
+            }
+        }
+        pulse.removeAllAnimations()
+        guard animates else {
+            pulse.opacity = 0
+            return
+        }
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 1
+        scale.toValue = 1.8
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.7
+        fade.toValue = 0
+        let group = CAAnimationGroup()
+        group.animations = [scale, fade]
+        group.duration = 1.6
+        group.repeatCount = .infinity
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = false
+        pulse.add(group, forKey: "pulse")
     }
 }

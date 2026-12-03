@@ -721,14 +721,22 @@ struct TripListView: View {
             if showsStandaloneTripDetail, let trip = paneTrip {
                 TripDetailView(trip: trip)
                     .id(trip.id)
+                    // On a side tab column iOS parks this leading item where the bell
+                    // capsule draws, so the bell covered Back on the first open. The back
+                    // moves into the capsule under the bell, like a pushed page's.
+                    .sideColumnDetailBack { _ in
+                        paneTripID = nil
+                    }
                     .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                paneTripID = nil
-                            } label: {
-                                GlassToolbarSymbol(systemName: "chevron.backward")
+                        if !sideColumnChrome.parksDetailBack(layout: layout) {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button {
+                                    paneTripID = nil
+                                } label: {
+                                    GlassToolbarSymbol(systemName: "chevron.backward")
+                                }
+                                .accessibilityLabel(L10n.cancel)
                             }
-                            .accessibilityLabel(L10n.cancel)
                         }
                     }
             } else if showsRecordingBook {
@@ -878,6 +886,7 @@ struct TripListView: View {
                 }
             }
             .onChange(of: isMergeMode) { _, _ in syncWideBookStatusActions() }
+            .onChange(of: showsStandaloneTripDetail) { _, _ in syncWideBookStatusActions() }
             .onChange(of: listMode) { _, _ in syncWideBookStatusActions() }    }
 
     private func tripListSceneHooks<Content: View>(content: Content) -> some View {
@@ -1235,8 +1244,9 @@ struct TripListView: View {
     }
 
     private func syncWideBookStatusActions() {
-        tabSelection.wideBookTrailingVisible = !isMergeMode && !showsLibrarySplit
-        tabSelection.wideBookShowsPlusAndMerge = showsLibrarySplit && !isMergeMode
+        // Merge and new-travel act on the list. An open trip has nothing to merge.
+        tabSelection.wideBookTrailingVisible = !isMergeMode && !showsLibrarySplit && !showsStandaloneTripDetail
+        tabSelection.wideBookShowsPlusAndMerge = showsLibrarySplit && !isMergeMode && !showsStandaloneTripDetail
         tabSelection.wideBookTrailingSymbol = listMode == .travels ? "plus" : "arrow.triangle.merge"
         tabSelection.wideBookTrailingLabel = listMode == .travels ? L10n.journalNew : L10n.actionMerge
     }

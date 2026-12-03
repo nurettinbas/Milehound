@@ -11,6 +11,8 @@ final class SavedPlace {
     var radiusMeters: Double
     var kindRaw: String
     var isPrivacyZone: Bool
+    /// When the place was added. Nil on places saved before this field existed.
+    var createdAt: Date? = nil
 
     init(
         id: UUID = UUID(),
@@ -19,7 +21,8 @@ final class SavedPlace {
         longitude: Double,
         radiusMeters: Double = 300,
         kind: SavedPlaceKind = .other,
-        isPrivacyZone: Bool = false
+        isPrivacyZone: Bool = false,
+        createdAt: Date? = Date()
     ) {
         self.id = id
         self.name = name
@@ -28,6 +31,7 @@ final class SavedPlace {
         self.radiusMeters = radiusMeters
         self.kindRaw = kind.rawValue
         self.isPrivacyZone = isPrivacyZone
+        self.createdAt = createdAt
     }
 
     var kind: SavedPlaceKind {

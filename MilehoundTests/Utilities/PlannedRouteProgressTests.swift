@@ -433,11 +433,12 @@ final class LiveFollowRouteChipContentTests: XCTestCase {
     }
 
     func testUpcomingManeuverNamesTheNextSpokenStep() {
+        // MapKit's shape: a silent start, then each instruction at the end of its own step.
         let steps = [
-            RouteStep(instruction: "Head north", distanceMeters: 400),
+            RouteStep(instruction: "", distanceMeters: 0),
+            RouteStep(instruction: "Turn left", distanceMeters: 450),
             RouteStep(instruction: "  ", distanceMeters: 50),
-            RouteStep(instruction: "Turn left", distanceMeters: 200),
-            RouteStep(instruction: "Arrive", distanceMeters: 30)
+            RouteStep(instruction: "Arrive", distanceMeters: 200)
         ]
         let first = PlannedRouteProgress.upcomingManeuver(traveledMeters: 0, steps: steps)
         XCTAssertEqual(first?.instruction, "Turn left")
@@ -449,7 +450,7 @@ final class LiveFollowRouteChipContentTests: XCTestCase {
 
         let onTurn = PlannedRouteProgress.upcomingManeuver(traveledMeters: 460, steps: steps)
         XCTAssertEqual(onTurn?.instruction, "Arrive")
-        XCTAssertEqual(onTurn?.distanceMeters ?? -1, 190, accuracy: 0.1)
+        XCTAssertEqual(onTurn?.distanceMeters ?? -1, 240, accuracy: 0.1)
 
         XCTAssertNil(PlannedRouteProgress.upcomingManeuver(traveledMeters: 0, steps: []))
         XCTAssertNil(PlannedRouteProgress.upcomingManeuver(

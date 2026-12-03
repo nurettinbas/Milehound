@@ -402,6 +402,44 @@ final class MilehoundUITests: MilehoundUITestCase {
         )
     }
 
+    func testTripDetailBellAndBackSurviveRotation() {
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
+        let firstTrip = app.buttons["trips.row.first"]
+        XCTAssertTrue(firstTrip.waitForExistence(timeout: uiTimeout))
+        firstTrip.tap()
+        XCTAssertTrue(app.otherElements["tripDetail.screen"].firstMatch.waitForExistence(timeout: uiTimeout))
+
+        let orientations: [(UIDeviceOrientation, String)] = [
+            (.portrait, "portrait"),
+            (.landscapeLeft, "landscapeLeft"),
+            (.portrait, "portraitAfterLandscape"),
+            (.landscapeRight, "landscapeRight"),
+            (.portraitUpsideDown, "portraitUpsideDown"),
+            (.portrait, "portraitAgain")
+        ]
+        for (orientation, name) in orientations {
+            XCUIDevice.shared.orientation = orientation
+            let bells = app.buttons.matching(identifier: "trips.notifications")
+            XCTAssertTrue(bells.firstMatch.waitForExistence(timeout: uiTimeout), "Bell missing on trip detail after \(name)")
+            XCTAssertEqual(bells.count, 1, "Bell duplicated on trip detail after \(name)")
+
+            let capsuleBack = app.buttons["settings.detail.back"]
+            let barBack = app.navigationBars.buttons["BackButton"]
+            let leadingBack = app.buttons["tripDetail.back"]
+            XCTAssertTrue(
+                capsuleBack.waitForExistence(timeout: 3)
+                    || leadingBack.waitForExistence(timeout: 3)
+                    || barBack.waitForExistence(timeout: 3),
+                "Back missing on trip detail after \(name)"
+            )
+
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "trip-detail-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testSideColumnChromeSurvivesRotation() {
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
         let orientations: [(UIDeviceOrientation, String)] = [
@@ -829,6 +867,30 @@ class LiveMapPlannedRouteUITestCase: MilehoundUITestCase {
             ?? element("recording.live_map.open")
     }
 
+    /// The seed place is the oldest row, under the fold of the scrolling list.
+    func tapDestinationPlace(_ identifier: String) {
+        let place = element(identifier)
+        if !place.waitForExistence(timeout: uiTimeout) {
+            let ids = app.descendants(matching: .any)
+                .allElementsBoundByIndex
+                .map(\.identifier)
+                .filter { $0.contains("destinationSheet") }
+            XCTFail("Missing \(identifier). Visible: \(ids)")
+            return
+        }
+        let list = element("destinationSheet.saved.list")
+        var swipes = 0
+        while !place.isHittable && swipes < 8 {
+            if list.exists {
+                list.swipeUp()
+            } else {
+                app.swipeUp()
+            }
+            swipes += 1
+        }
+        place.tap()
+    }
+
     func stopRecording() {
         let close = element("liveMap.close")
         if close.waitForExistence(timeout: 5) {
@@ -846,10 +908,8 @@ final class LiveMapPlannedRouteUITests: LiveMapPlannedRouteUITestCase {
         try openLiveMap()
         element("liveMap.destination").tap()
 
-        let place = element(seedPlaceIdentifier)
-        XCTAssertTrue(place.waitForExistence(timeout: uiTimeout))
-        XCTAssertTrue(element("destinationSheet.search").exists, "Stopped car: search is open")
-        place.tap()
+        XCTAssertTrue(element("destinationSheet.search").waitForExistence(timeout: uiTimeout), "Stopped car: search is open")
+        tapDestinationPlace(seedPlaceIdentifier)
 
         let eta = element("liveMap.eta")
         XCTAssertTrue(eta.waitForExistence(timeout: uiTimeout))
@@ -867,9 +927,7 @@ final class LiveMapPlannedRouteUITests: LiveMapPlannedRouteUITestCase {
     func testDestinationSurvivesClosingTheLiveMap() throws {
         try openLiveMap()
         element("liveMap.destination").tap()
-        let place = element(seedPlaceIdentifier)
-        XCTAssertTrue(place.waitForExistence(timeout: uiTimeout))
-        place.tap()
+        tapDestinationPlace(seedPlaceIdentifier)
         XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
 
         element("liveMap.close").tap()
@@ -883,9 +941,7 @@ final class LiveMapPlannedRouteUITests: LiveMapPlannedRouteUITestCase {
     func testRouteCardCollapsesAndReopens() throws {
         try openLiveMap()
         element("liveMap.destination").tap()
-        let place = element(seedPlaceIdentifier)
-        XCTAssertTrue(place.waitForExistence(timeout: uiTimeout))
-        place.tap()
+        tapDestinationPlace(seedPlaceIdentifier)
         XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
 
         let collapse = element("liveMap.route.collapse")
@@ -908,6 +964,44 @@ final class LiveMapPlannedRouteUITests: LiveMapPlannedRouteUITestCase {
         XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
         stopRecording()
     }
+
+    func testLongSavedPlaceListScrollsInsideTheSheet() throws {
+        try openLiveMap()
+        pickSeedFromTheScrollingList()
+        stopRecording()
+    }
+
+    func testLongSavedPlaceListScrollsInLandscape() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        try openLiveMap()
+        element("liveMap.destination").tap()
+        let search = element("destinationSheet.search")
+        XCTAssertTrue(search.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(search.isHittable, "Search stays on screen in landscape")
+        let list = element("destinationSheet.saved.list")
+        XCTAssertTrue(list.waitForExistence(timeout: uiTimeout))
+        let visible = app.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "destinationSheet.place."))
+            .allElementsBoundByIndex
+            .first { $0.isHittable }
+        XCTAssertNotNil(visible, "A saved place is on screen inside the scrolling list")
+        visible?.tap()
+        XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
+        stopRecording()
+    }
+
+    private func pickSeedFromTheScrollingList() {
+        element("liveMap.destination").tap()
+        let search = element("destinationSheet.search")
+        XCTAssertTrue(search.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(search.isHittable, "Search stays on screen while the saved list scrolls inside its box")
+        let list = element("destinationSheet.saved.list")
+        XCTAssertTrue(list.waitForExistence(timeout: uiTimeout))
+        list.swipeUp()
+        tapDestinationPlace(seedPlaceIdentifier)
+        XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
+    }
 }
 
 final class LiveMapPlannedRouteMovingUITests: LiveMapPlannedRouteUITestCase {
@@ -919,9 +1013,7 @@ final class LiveMapPlannedRouteMovingUITests: LiveMapPlannedRouteUITestCase {
 
         XCTAssertTrue(element("destinationSheet.search").waitForExistence(timeout: uiTimeout))
         XCTAssertFalse(element("destinationSheet.search.locked").exists)
-        let place = element(seedPlaceIdentifier)
-        XCTAssertTrue(place.waitForExistence(timeout: uiTimeout))
-        place.tap()
+        tapDestinationPlace(seedPlaceIdentifier)
         XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
 
         stopRecording()
@@ -948,9 +1040,7 @@ final class LiveMapPlannedRoutePadUITests: LiveMapPlannedRouteUITestCase {
         XCTAssertTrue(close.waitForNonExistence(timeout: uiTimeout))
 
         element("liveMap.destination").tap()
-        let place = element(seedPlaceIdentifier)
-        XCTAssertTrue(place.waitForExistence(timeout: uiTimeout))
-        place.tap()
+        tapDestinationPlace(seedPlaceIdentifier)
         XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
 
         stopRecording()
@@ -1038,5 +1128,487 @@ final class MilehoundEmptyLibraryUITests: MilehoundUITestCase {
         goTrips.tap()
 
         XCTAssertTrue(tripsEmpty.waitForExistence(timeout: uiTimeout), "Go to Trips should land on the Trips showcase")
+    }
+}
+
+/// Trip detail card: pull the grabber up and the card stops under the navigation bar.
+/// Runs on the phone overlay; the Duo subclass forces the upright Duo card.
+class TripDetailPanelDetentUITests: MilehoundUITestCase {
+    /// The screen's `tripDetail.screen` identifier wins over the grabber's own,
+    /// so the grabber is found by its expand / collapse label.
+    private var grabber: XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Expand details", "Collapse details"])
+        ).firstMatch
+    }
+
+    private func openFirstTrip() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPad keeps the details in a whole pane")
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
+        let firstTrip = app.buttons["trips.row.first"]
+        XCTAssertTrue(firstTrip.waitForExistence(timeout: uiTimeout))
+        firstTrip.tap()
+        XCTAssertTrue(app.otherElements["tripDetail.screen"].waitForExistence(timeout: 15))
+        XCTAssertTrue(grabber.waitForExistence(timeout: uiTimeout))
+        waitForCardToSettle()
+    }
+
+    private func waitForCardToSettle() {
+        var last = grabber.frame.minY
+        for _ in 0..<20 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            let now = grabber.frame.minY
+            if abs(now - last) < 0.5 { return }
+            last = now
+        }
+    }
+
+    private var barBottom: CGFloat {
+        app.navigationBars.firstMatch.frame.maxY
+    }
+
+    private func snapshot(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "\(String(describing: type(of: self)))-\(name)"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func pullUp() {
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.05)
+        waitForCardToSettle()
+    }
+
+    private func pullDown() {
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.05)
+        waitForCardToSettle()
+    }
+
+    func testPullUpStopsUnderTheBarAndPullDownRestores() throws {
+        try openFirstTrip()
+        let restTop = grabber.frame.minY
+        XCTAssertEqual(grabber.value as? String, "Half screen")
+        snapshot("rest")
+
+        pullUp()
+        snapshot("full")
+        XCTAssertEqual(grabber.value as? String, "Full screen")
+        XCTAssertLessThan(grabber.frame.minY, restTop - 100, "card did not rise")
+        XCTAssertGreaterThanOrEqual(grabber.frame.minY, barBottom, "card covers the navigation bar")
+        XCTAssertLessThan(grabber.frame.minY - barBottom, 40, "card stops well short of the bar")
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.isHittable, "back button hidden")
+
+        pullDown()
+        XCTAssertEqual(grabber.value as? String, "Half screen")
+        XCTAssertEqual(grabber.frame.minY, restTop, accuracy: 2)
+    }
+
+    func testTapTogglesTheCard() throws {
+        try openFirstTrip()
+        let restTop = grabber.frame.minY
+        grabber.tap()
+        waitForCardToSettle()
+        XCTAssertEqual(grabber.value as? String, "Full screen")
+        XCTAssertLessThan(grabber.frame.minY, restTop - 100)
+        grabber.tap()
+        waitForCardToSettle()
+        XCTAssertEqual(grabber.frame.minY, restTop, accuracy: 2)
+    }
+
+    func testFullCardStillReachesSave() throws {
+        try openFirstTrip()
+        pullUp()
+        let save = app.buttons["tripDetail.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: uiTimeout))
+        for _ in 0..<8 where !save.isHittable {
+            app.swipeUp()
+        }
+        snapshot("full-scrolled")
+        XCTAssertTrue(save.isHittable)
+        XCTAssertGreaterThanOrEqual(grabber.frame.minY, barBottom, "scrolling moved the card")
+    }
+
+    func testMapExpandFromFullReturnsToFull() throws {
+        try openFirstTrip()
+        pullUp()
+        let fullTop = grabber.frame.minY
+        let expand = app.buttons["Fullscreen map"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: uiTimeout))
+        expand.tap()
+        let exit = app.buttons["Exit fullscreen map"].firstMatch
+        XCTAssertTrue(exit.waitForExistence(timeout: uiTimeout))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.6))
+        exit.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.4))
+        waitForCardToSettle()
+        XCTAssertEqual(grabber.value as? String, "Full screen")
+        XCTAssertEqual(grabber.frame.minY, fullTop, accuracy: 2)
+    }
+
+    func testRotationRoundTripLeavesAWorkingCard() throws {
+        try openFirstTrip()
+        pullUp()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        snapshot("landscape")
+        // A wide landscape phone splits details and map: no card, no grabber.
+        XCTAssertEqual(app.state, .runningForeground)
+        if grabber.exists {
+            waitForCardToSettle()
+            XCTAssertGreaterThanOrEqual(grabber.frame.minY, barBottom)
+        }
+        XCUIDevice.shared.orientation = .portrait
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        XCTAssertTrue(grabber.waitForExistence(timeout: uiTimeout))
+        waitForCardToSettle()
+        snapshot("back-to-portrait")
+        // A phone reopens the trip in another pane, so portrait rebuilds the card at rest.
+        // The open Duo keeps the same page through the turn, so the card stays up.
+        let value = grabber.value as? String
+        XCTAssertTrue(value == "Half screen" || value == "Full screen", "unexpected \(value ?? "nil")")
+        XCTAssertGreaterThanOrEqual(grabber.frame.minY, barBottom)
+        if value == "Half screen" { pullUp() }
+        XCTAssertEqual(grabber.value as? String, "Full screen")
+    }
+
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try super.tearDownWithError()
+    }
+}
+
+/// Same checks on the upright Duo card (forced layout class).
+final class TripDetailPanelDetentDuoUITests: TripDetailPanelDetentUITests {
+    override var extraLaunchArguments: [String] { ["-milehound.layout.debugClass", "duoOpen"] }
+}
+
+/// Trip detail keeps Back and Share in every posture, and the fullscreen-map button
+/// wherever the card rests on a full-screen map. Subclasses force the Duo postures.
+class TripDetailToolbarPostureUITests: MilehoundUITestCase {
+    /// Orientation the trip is opened in.
+    var openOrientation: UIDeviceOrientation { .portrait }
+    /// Card on a full-screen map in that orientation (fullscreen-map button expected).
+    var expectsMapButton: Bool { true }
+
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try super.tearDownWithError()
+    }
+
+    private var back: XCUIElement { reachableBack(in: app) }
+
+    private var share: XCUIElement { app.buttons["Share"].firstMatch }
+    private var mapButton: XCUIElement { app.buttons["Fullscreen map"].firstMatch }
+
+    private func snapshot(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "\(String(describing: type(of: self)))-\(name)"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func openFirstTrip() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        XCUIDevice.shared.orientation = openOrientation
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
+        let firstTrip = app.buttons["trips.row.first"]
+        XCTAssertTrue(firstTrip.waitForExistence(timeout: uiTimeout))
+        firstTrip.tap()
+        XCTAssertTrue(share.waitForExistence(timeout: uiTimeout), "Share missing")
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+    }
+
+    private func assertChrome(_ context: String, map: Bool) {
+        XCTAssertTrue(back.waitForExistence(timeout: uiTimeout), "\(context): Back missing")
+        XCTAssertTrue(back.isHittable, "\(context): Back covered")
+        XCTAssertTrue(share.waitForExistence(timeout: uiTimeout), "\(context): Share missing")
+        XCTAssertTrue(share.isHittable, "\(context): Share covered")
+        if map {
+            XCTAssertTrue(mapButton.waitForExistence(timeout: uiTimeout), "\(context): map button missing")
+            XCTAssertTrue(mapButton.isHittable, "\(context): map button covered")
+        }
+        assertBackNotParkedUnderTheBell(in: app, context: context)
+    }
+
+    func testOpenedTripShowsBackAndShare() throws {
+        try openFirstTrip()
+        snapshot("open")
+        assertChrome("open", map: expectsMapButton)
+    }
+
+    func testTurningKeepsBackAndShare() throws {
+        try openFirstTrip()
+        let other: UIDeviceOrientation = openOrientation == .portrait ? .landscapeLeft : .portrait
+        XCUIDevice.shared.orientation = other
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        snapshot("turned")
+        assertChrome("turned", map: false)
+        XCUIDevice.shared.orientation = openOrientation
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        snapshot("turned-back")
+        assertChrome("turned back", map: expectsMapButton)
+    }
+
+    func testBackLeavesTheTrip() throws {
+        try openFirstTrip()
+        back.tap()
+        XCTAssertTrue(app.buttons["trips.row.first"].waitForExistence(timeout: uiTimeout))
+        XCTAssertFalse(share.waitForExistence(timeout: 2))
+    }
+}
+
+final class TripDetailToolbarUprightDuoUITests: TripDetailToolbarPostureUITests {
+    override var extraLaunchArguments: [String] { ["-milehound.layout.debugClass", "duoOpen"] }
+}
+
+/// Open fold, landscape: details and map side by side.
+final class TripDetailToolbarOpenDuoUITests: TripDetailToolbarPostureUITests {
+    override var extraLaunchArguments: [String] { ["-milehound.layout.debugClass", "duoOpen"] }
+    override var openOrientation: UIDeviceOrientation { .landscapeLeft }
+    override var expectsMapButton: Bool { false }
+}
+
+/// Closed cover, landscape: the card rests on the bottom of the map, so the
+/// fullscreen-map button stays, and it hides the card in place.
+final class TripDetailToolbarClosedCoverUITests: TripDetailToolbarPostureUITests {
+    override var extraLaunchArguments: [String] { ["-UITesting.closedCover"] }
+    override var openOrientation: UIDeviceOrientation { .landscapeLeft }
+    override var expectsMapButton: Bool { true }
+
+    func testFullscreenMapHidesAndRestoresTheCard() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
+        let firstTrip = app.buttons["trips.row.first"]
+        XCTAssertTrue(firstTrip.waitForExistence(timeout: uiTimeout))
+        firstTrip.tap()
+        let expand = app.buttons["Fullscreen map"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: uiTimeout))
+        let grabber = app.buttons.matching(
+            NSPredicate(format: "label IN %@", ["Expand details", "Collapse details"])
+        ).firstMatch
+        XCTAssertTrue(grabber.waitForExistence(timeout: uiTimeout))
+        expand.tap()
+        let exit = app.buttons["Exit fullscreen map"].firstMatch
+        XCTAssertTrue(exit.waitForExistence(timeout: uiTimeout))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.8))
+        XCTAssertFalse(grabber.isHittable, "card still covers the map")
+        exit.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.6))
+        XCTAssertTrue(grabber.isHittable, "card did not come back")
+        XCTAssertTrue(app.buttons["Fullscreen map"].firstMatch.exists)
+    }
+}
+
+/// Upright Duo while recording: a trip opened from the list must keep a Back button,
+/// before and after a turn, and after the recording stops.
+final class TripDetailRecordingDuoUITests: LiveMapPlannedRouteUITestCase {
+    override var extraLaunchArguments: [String] {
+        super.extraLaunchArguments + ["-milehound.layout.debugClass", "duoOpen"]
+    }
+
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try super.tearDownWithError()
+    }
+
+    private var back: XCUIElement { reachableBack(in: app) }
+
+    private func capture(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "TripDetailRecordingDuo-\(name)"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let bars = XCTAttachment(string: app.navigationBars.debugDescription)
+        bars.name = "TripDetailRecordingDuo-\(name)-navbar"
+        bars.lifetime = .keepAlways
+        add(bars)
+    }
+
+    private func startRecording() throws {
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
+        let starts = app.buttons.matching(identifier: "shell.start")
+        let start = starts.allElementsBoundByIndex.first { $0.isHittable } ?? starts.firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: uiTimeout))
+        start.tap()
+        guard element("recording.live_map.open").waitForExistence(timeout: uiTimeout) else {
+            throw XCTSkip("Recording did not start on this simulator (no location authorization).")
+        }
+    }
+
+    private func openFirstTrip() throws {
+        let row = app.buttons["trips.row.first"]
+        for _ in 0..<6 where !row.isHittable {
+            app.swipeUp()
+        }
+        guard row.waitForExistence(timeout: uiTimeout) else {
+            capture("no-row")
+            throw XCTSkip("No completed trip in the list while recording.")
+        }
+        row.tap()
+        XCTAssertTrue(app.buttons["Share"].firstMatch.waitForExistence(timeout: uiTimeout))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+    }
+
+    func testTripOpenedWhileRecordingKeepsBack() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        try startRecording()
+        try openFirstTrip()
+        capture("opened")
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "Back missing on a trip opened while recording")
+        assertBackNotParkedUnderTheBell(in: app, context: "Back missing on a trip opened while recording")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        capture("landscape")
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "Back missing after turning to landscape")
+        assertBackNotParkedUnderTheBell(in: app, context: "Back missing after turning to landscape")
+
+        XCUIDevice.shared.orientation = .portrait
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        capture("portrait-again")
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "Back missing after turning back")
+        assertBackNotParkedUnderTheBell(in: app, context: "Back missing after turning back")
+
+        back.tap()
+        XCTAssertTrue(app.buttons["trips.row.first"].waitForExistence(timeout: uiTimeout), "Back did not return to the list")
+        stopRecording()
+    }
+
+    func testTripStaysReachableWhenRecordingStops() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        try startRecording()
+        try openFirstTrip()
+        let stop = app.buttons["Stop"].firstMatch
+        if !stop.exists, back.exists {
+            back.tap()
+        }
+        stopRecording()
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        capture("after-stop")
+        if app.buttons["Share"].firstMatch.exists {
+            XCTAssertTrue(back.waitForExistence(timeout: 5), "Trip detail left without Back after stop")
+        }
+    }
+}
+
+// MARK: - Back placement on side tab columns
+
+/// The back a person can actually reach: the side-column capsule's back on an open Duo
+/// or closed cover, a pane's own back, or the bar's back.
+func reachableBack(in app: XCUIApplication) -> XCUIElement {
+    let capsule = app.buttons["settings.detail.back"].firstMatch
+    if capsule.exists { return capsule }
+    return app.buttons.matching(
+        NSPredicate(
+            format: "identifier IN %@ OR label IN %@",
+            ["BackButton", "recording.paneTrip.back"],
+            ["Cancel", "Back"]
+        )
+    ).firstMatch
+}
+
+/// iOS parks the bar's back where the side-column bell draws. Unless the page moves it
+/// into the capsule, the bell covers it: present, "hittable", and impossible to see.
+func assertBackNotParkedUnderTheBell(
+    in app: XCUIApplication,
+    context: String,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    // A trip detail has nothing to merge: not in the capsule, not in the bar.
+    XCTAssertFalse(
+        app.buttons["trips.merge"].firstMatch.exists,
+        "\(context): merge shown on a trip detail",
+        file: file,
+        line: line
+    )
+    let capsuleBack = app.buttons["settings.detail.back"].firstMatch
+    if capsuleBack.exists {
+        // Back leads the side-column stack; the bell sits under it.
+        let bell = app.buttons["trips.notifications"].firstMatch
+        if bell.exists, abs(bell.frame.midX - capsuleBack.frame.midX) < 4 {
+            XCTAssertGreaterThan(
+                bell.frame.minY,
+                capsuleBack.frame.minY,
+                "\(context): bell above back in the side column",
+                file: file,
+                line: line
+            )
+        }
+        return
+    }
+    let window = app.windows.firstMatch.frame
+    let barBacks = app.buttons.matching(identifier: "BackButton").allElementsBoundByIndex
+    for barBack in barBacks where barBack.exists {
+        let trailing = barBack.frame.midX > window.midX
+        let belowBar = barBack.frame.minY > (app.navigationBars.firstMatch.frame.maxY + 8)
+        XCTAssertFalse(
+            trailing && belowBar,
+            "\(context): bar back parked under the side-column bell at \(barBack.frame)",
+            file: file,
+            line: line
+        )
+    }
+}
+
+
+
+/// Badge notification → gallery opens with the newest badge spotlighted. Covers the cold
+/// deep link where the Year screen loads achievements after the gallery is already up.
+final class AchievementSpotlightUITests: MilehoundUITestCase {
+    override var extraLaunchArguments: [String] { ["-UITesting.achievementSpotlightSeed"] }
+
+    private func summary(_ rawID: String) -> XCUIElement {
+        // The card's summary element (the Share button shares the identifier but is a Button).
+        app.otherElements["stats.achievement.card.\(rawID)"].firstMatch
+    }
+
+    private func waitForValue(_ element: XCUIElement, _ value: String, _ message: String) {
+        let predicate = NSPredicate(format: "value == %@", value)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: uiTimeout), .completed, message)
+    }
+
+    func testBadgeNotificationSpotlightsOnlyTheNewestBadge() {
+        XCTAssertTrue(pairingTab.waitForExistence(timeout: uiTimeout))
+        pairingTab.tap()
+        let bell = app.buttons["trips.notifications"].firstMatch
+        XCTAssertTrue(bell.waitForExistence(timeout: uiTimeout))
+        bell.tap()
+        let row = app.staticTexts["First 100 km"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: uiTimeout), "Seeded badge inbox row should be listed")
+        row.tap()
+
+        let expanded = app.descendants(matching: .any)["stats.achievements.expanded"].firstMatch
+        XCTAssertTrue(expanded.waitForExistence(timeout: uiTimeout), "Notification should open the badge gallery")
+
+        let newest = summary("distance.100")
+        XCTAssertTrue(newest.waitForExistence(timeout: uiTimeout))
+        waitForValue(newest, "New", "Newest unlock should carry the spotlight")
+        let older = summary("first.trip")
+        XCTAssertTrue(older.waitForExistence(timeout: uiTimeout))
+        XCTAssertNotEqual(older.value as? String, "New", "Only one badge is spotlighted")
+
+        let a = newest.frame, b = older.frame
+        let sortsFirst = a.minY < b.minY - 1 || (abs(a.minY - b.minY) <= 1 && a.minX < b.minX)
+        XCTAssertTrue(sortsFirst, "Newest unlock sorts first (\(a) vs \(b))")
+
+        let close = app.descendants(matching: .any)["stats.achievement.expanded.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: uiTimeout))
+        close.tap()
+        XCTAssertTrue(expanded.waitForNonExistence(timeout: uiTimeout))
+
+        let open = app.descendants(matching: .any)["stats.premium.achievements"].firstMatch
+        revealSettingsControl(open)
+        XCTAssertTrue(open.waitForExistence(timeout: uiTimeout))
+        open.tap()
+        XCTAssertTrue(expanded.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(newest.waitForExistence(timeout: uiTimeout))
+        XCTAssertNotEqual(newest.value as? String, "New", "A plain open must not spotlight")
     }
 }

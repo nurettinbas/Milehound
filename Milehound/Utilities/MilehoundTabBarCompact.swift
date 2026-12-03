@@ -96,6 +96,47 @@ enum MilehoundTabBarCompact {
             tabBar.unselectedItemTintColor = nil
         }
         tintSelectionChrome(on: tabBar, tint: selected)
+        repaintPaintedViews(tint: selected)
+    }
+
+    /// Views this file has painted. iOS 27 moves the tab buttons out of the
+    /// `UITabBar` into the floating bar after first layout, where the walk above
+    /// no longer reaches them. A theme change then left the selected glyph in the
+    /// old palette (it looked blue next to a green theme).
+    private static let paintedImageViews = NSHashTable<UIImageView>.weakObjects()
+    private static let paintedLabels = NSHashTable<UILabel>.weakObjects()
+
+    private static func repaintPaintedViews(tint: UIColor) {
+        for imageView in paintedImageViews.allObjects where imageView.window != nil {
+            let selected = tabItemControl(containing: imageView)?.isSelected == true
+            if selected {
+                guard let source = imageView.image else { continue }
+                let stamped = objc_getAssociatedObject(imageView, &SelectionImageStamp.key) as? UIImage
+                if stamped !== source || !sameColor(imageView.tintColor, tint) {
+                    let colored = tintedSelectionImage(source, tint: tint)
+                    imageView.tintColor = tint
+                    imageView.image = colored
+                    objc_setAssociatedObject(imageView, &SelectionImageStamp.key, colored, .OBJC_ASSOCIATION_RETAIN)
+                }
+            } else if objc_getAssociatedObject(imageView, &SelectionImageStamp.key) != nil {
+                imageView.tintColor = nil
+                objc_setAssociatedObject(imageView, &SelectionImageStamp.key, nil, .OBJC_ASSOCIATION_RETAIN)
+                paintedImageViews.remove(imageView)
+            }
+        }
+        for label in paintedLabels.allObjects where label.window != nil {
+            guard tabItemControl(containing: label)?.isSelected == true,
+                  !sameColor(label.textColor, tint) else { continue }
+            let text = (label.text ?? label.attributedText?.string ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            label.textColor = tint
+            label.tintColor = tint
+            if !text.isEmpty {
+                var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: tint]
+                if let font = label.font { attributes[.font] = font }
+                label.attributedText = NSAttributedString(string: text, attributes: attributes)
+            }
+        }
     }
 
     /// True once the selection capsule exists and wears the palette tint.
@@ -170,6 +211,13 @@ enum MilehoundTabBarCompact {
         let onBar = !requireCenterOnBar || centerIsOnBar(view, bar: tabBar)
         let selectedControl = tabItemControl(containing: view)?.isSelected == true
         let paintsSelection = onBar && (insideSelection || childInsideSelection || selectedControl)
+
+        // Remember every tab glyph and title so a later pass can reach them after
+        // iOS re-parents the buttons out of the bar.
+        if onBar, tabItemControl(containing: view) != nil {
+            if let imageView = view as? UIImageView { paintedImageViews.add(imageView) }
+            if let label = view as? UILabel { paintedLabels.add(label) }
+        }
 
         if let imageView = view as? UIImageView, paintsSelection, let source = imageView.image {
             // Same symbol, same size. Template mode takes the palette tint.
@@ -304,23 +352,40 @@ enum MilehoundTabBarCompact {
     /// Union of the tab icons. The column view itself runs up under the clock;
     /// the icons start lower, and that top is what the bell has to clear.
     private static func sideIconUnion(in window: UIWindow, column: CGRect) -> CGRect? {
-        var union: CGRect?
+        var tiles: [CGRect] = []
+        let capsule = SideColumnChromeState.shared.drawnCapsuleFrame?.insetBy(dx: -8, dy: -8)
         func walk(_ view: UIView) {
+            if view is UINavigationBar { return }
             let frame = view.convert(view.bounds, to: window)
+            if let capsule, capsule.contains(frame) { return }
             let icon = frame.height >= 28 && frame.height <= 76
                 && frame.width >= 28 && frame.width <= column.width + 20
                 && frame.midX >= column.minX - 10 && frame.midX <= column.maxX + 10
                 && frame.minY > 120
-            if icon {
-                union = union.map { $0.union(frame) } ?? frame
-            }
+            if icon { tiles.append(frame) }
             for subview in view.subviews where subview.alpha > 0.01 && !subview.isHidden {
                 walk(subview)
             }
         }
         walk(window)
-        guard let union, union.height > 100 else { return nil }
+        guard let union = largestContiguousStack(tiles), union.height > 100 else { return nil }
         return union
+    }
+
+    /// The tab tiles touch each other. A pushed page's back sits in the same column but
+    /// apart from them: iOS 27 draws it in the floating tab container, not the navigation
+    /// bar. Joining it stretched the column up under the bell, the capsule no longer fit,
+    /// and the cached frame kept bell and back in the toolbar after a turn.
+    static func largestContiguousStack(_ tiles: [CGRect], maxGap: CGFloat = 8) -> CGRect? {
+        var stacks: [(frame: CGRect, count: Int)] = []
+        for tile in tiles.sorted(by: { $0.minY < $1.minY }) {
+            if let last = stacks.last, tile.minY <= last.frame.maxY + maxGap {
+                stacks[stacks.count - 1] = (last.frame.union(tile), last.count + 1)
+            } else {
+                stacks.append((tile, 1))
+            }
+        }
+        return stacks.max(by: { $0.count < $1.count })?.frame
     }
 
     /// Tall glass capsule of side-tab icons, in window coordinates.
@@ -518,9 +583,16 @@ struct MilehoundTabBarCompactInstaller: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: MilehoundTabBarCompactController, context: Context) {
+        let themeChanged = uiViewController.palette != shellPalette
+            || uiViewController.colorScheme != colorScheme
+        let tabChanged = uiViewController.lastSelectedTab != selectedTab
         uiViewController.palette = shellPalette
         uiViewController.colorScheme = colorScheme
+        uiViewController.lastSelectedTab = selectedTab
         uiViewController.apply()
+        if themeChanged || tabChanged {
+            uiViewController.reapplyAfterSystemRedraw()
+        }
         uiViewController.publishChrome()
     }
 }
@@ -528,7 +600,9 @@ struct MilehoundTabBarCompactInstaller: UIViewControllerRepresentable {
 final class MilehoundTabBarCompactController: UIViewController {
     var palette: ShellPalette = .sky
     var colorScheme: ColorScheme = .light
+    var lastSelectedTab: AppTab?
     private var glassRetryCount = 0
+    private var redrawGeneration = 0
     private var glassRetryScheduled = false
 
     override func viewDidLoad() {
@@ -610,15 +684,25 @@ final class MilehoundTabBarCompactController: UIViewController {
             return cached.bottom
         }
         var bottom: CGFloat?
+        // The side capsule sits in this same column, above the icons. Its glass circles
+        // are not status chrome.
+        let capsule = SideColumnChromeState.shared.drawnCapsuleFrame?.insetBy(dx: -8, dy: -8)
         func walk(_ view: UIView) {
+            // iOS parks the bar's back in this column while the capsule is off. Counting it
+            // as status chrome was cached per column and pushed the capsule (bell and back)
+            // off the column after a turn.
+            if view is UINavigationBar { return }
             let frame = view.convert(view.bounds, to: window)
+            if let capsule, capsule.contains(frame) { return }
             let inColumn = frame.midX >= column.minX - 16 && frame.midX <= column.maxX + 16
             let cover = inColumn
                 && frame.maxY <= column.minY - 4
                 && frame.minY < 180
                 && frame.height >= 12 && frame.height <= 80
                 && frame.width >= 12 && frame.width <= 160
-            if cover {
+            // Clock and Wi-Fi are not tappable. The pushed page's back is, and on iOS 27 it
+            // sits in this column outside the navigation bar.
+            if cover, !containsControl(view) {
                 bottom = max(bottom ?? 0, frame.maxY)
             }
             for subview in view.subviews where subview.alpha > 0.01 && !subview.isHidden {
@@ -628,6 +712,11 @@ final class MilehoundTabBarCompactController: UIViewController {
         walk(window)
         cachedColumnCover = (column, bottom)
         return bottom
+    }
+
+    private func containsControl(_ view: UIView) -> Bool {
+        if view is UIControl { return true }
+        return view.subviews.contains { containsControl($0) }
     }
 
     /// Clock and Wi-Fi bottom, in window coordinates.
@@ -722,6 +811,22 @@ final class MilehoundTabBarCompactController: UIViewController {
             scheduleGlassRetry()
         }
         publishChrome()
+    }
+
+    /// A theme or tab change makes iOS redraw the selected glyph with `AccentColor`
+    /// (blue) after our pass, without a new layout. The capsule already wears the
+    /// palette tint, so the readiness retry stops early. Paint again once the
+    /// system redraw has landed.
+    func reapplyAfterSystemRedraw() {
+        redrawGeneration += 1
+        let generation = redrawGeneration
+        glassRetryCount = 0
+        for delay in [0.05, 0.15, 0.35, 0.7] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.redrawGeneration == generation else { return }
+                self.apply()
+            }
+        }
     }
 
     /// iOS 26 builds the selection capsule after the first layout. Until it exists,
