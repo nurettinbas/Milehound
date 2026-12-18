@@ -3,14 +3,18 @@ import SwiftUI
 
 private enum VehicleExpenseFocusedField: Hashable {
     case amount
+    case fuelVolume
     case note
 
     var previous: VehicleExpenseFocusedField? {
-        self == .note ? .amount : nil
+        switch self {
+        case .amount: nil
+        case .fuelVolume, .note: .amount
+        }
     }
 
     var next: VehicleExpenseFocusedField? {
-        self == .amount ? .note : nil
+        self == .note ? nil : .note
     }
 }
 
@@ -39,6 +43,7 @@ struct VehicleExpenseEditorView: View {
     @State private var isReceiptViewerPresented = false
     @State private var isReceiptScanPresented = false
     @State private var isImportingReceipt = false
+    @State private var isPumpReaderPresented = false
     @FocusState private var focusedField: VehicleExpenseFocusedField?
 
     private var vehicle: VehicleProfile? {
@@ -67,6 +72,8 @@ struct VehicleExpenseEditorView: View {
             return L10n.string("vehicles.care.expense.note")
         case .amount:
             return amountFieldTitle
+        case .fuelVolume:
+            return L10n.string("vehicles.care.expense.fuel_volume")
         case .none:
             return ""
         }
@@ -125,7 +132,12 @@ struct VehicleExpenseEditorView: View {
                         },
                         onDismiss: {
                             isReceiptScanPresented = false
-                        }
+                        },
+                        onFuelFields: activeDraft.category == .fuel ? { fields in
+                            var next = draft ?? activeDraft
+                            next.applyScannedFuel(fields)
+                            draft = next
+                        } : nil
                     )
                 }
             }
@@ -135,6 +147,13 @@ struct VehicleExpenseEditorView: View {
                         isReceiptViewerPresented = false
                     }
                 }
+            }
+            .displayReadingFlow(.pumpDisplay, isPresented: $isPumpReaderPresented) { result in
+                guard case let .pump(litres, amount) = result else { return }
+                var next = activeDraft
+                if let litres { next.fuelVolumeText = VehicleExpenseEditorDraft.volumeText(litres) }
+                if let amount { next.applyScannedAmount(amount) }
+                draft = next
             }
             .deleteConfirmHost()
     }
@@ -224,6 +243,32 @@ struct VehicleExpenseEditorView: View {
                 }
                 .glassStepper()
                 .glassRow(position: .middle)
+
+                if activeDraft.category == .fuel, !activeDraft.isInstallmentPlan {
+                    GlassFieldLabel(title: L10n.string("vehicles.care.expense.fuel_volume")) {
+                        HStack {
+                            TextField("", text: draftBinding(\.fuelVolumeText))
+                                .keyboardType(.decimalPad)
+                                .focused($focusedField, equals: .fuelVolume)
+                                .writingToolsDisabledIfAvailable()
+                                .accessibilityIdentifier("expense.fuelVolume")
+                            Text(L10n.string("vehicles.care.expense.fuel_volume.unit"))
+                                .glassSecondaryInk()
+                            GlassToolbarCircleButton(systemName: "camera.viewfinder") {
+                                focusedField = nil
+                                isPumpReaderPresented = true
+                            }
+                            .accessibilityLabel(L10n.string("display_reading.pump.title"))
+                            .accessibilityIdentifier("expense.fuelVolume.read")
+                        }
+                    }
+                    .glassRow(position: .middle)
+
+                    Toggle(L10n.string("vehicles.care.expense.full_tank"), isOn: draftBinding(\.isFullTank))
+                        .glassToggleStyle()
+                        .accessibilityIdentifier("expense.fullTank")
+                        .glassRow(position: .middle)
+                }
 
                 if activeDraft.isInstallmentPlan, let preview = installmentPreviewText {
                     Text(preview)
@@ -463,7 +508,11 @@ struct VehicleExpenseEditorView: View {
     private func deleteExpense() {
         guard let expense else { return }
         discardUnsavedReceipt()
+        let recalibrateVehicleID = expense.fuelVolume != nil ? expense.vehicle?.id : nil
         VehicleExpenseInstallmentService.deleteOne(expense, in: modelContext)
+        if let recalibrateVehicleID {
+            TripFuelRecomputeScheduler.shared.schedule(vehicleID: recalibrateVehicleID)
+        }
         TripStore.syncWidgetWeekDistance(in: modelContext)
         close()
         Task { @MainActor in

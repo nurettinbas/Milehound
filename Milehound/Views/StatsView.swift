@@ -284,6 +284,7 @@ struct StatsView: View {
     }
 
     private func handleStatsAppear() {
+        IntentDonations.statsViewed()
         if snapshotLoader == nil {
             snapshotLoader = StatsSnapshotLoader(modelContainer: modelContext.container)
         }

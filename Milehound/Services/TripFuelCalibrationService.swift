@@ -41,7 +41,14 @@ enum TripFuelCalibrationService {
         }
 
         let accepted = rejectOutliers(samples)
-        row.acceptedCount = accepted.count
+        let intervals = FillUpIntervalCalibrator.calibrationIntervals(
+            fillUpIntervals(vehicleID: vehicleID, priorBias: row.bias, in: context)
+        )
+        row.acceptedCount = accepted.count + intervals.count
+        if accepted.isEmpty, !intervals.isEmpty {
+            applyIntervalOnlyCalibration(intervals, to: row)
+            return
+        }
         if accepted.isEmpty {
             row.bias = 1
             row.biasLog = 0
@@ -57,7 +64,8 @@ enum TripFuelCalibrationService {
         }
 
         let logs = accepted.map { log($0.measuredRate / $0.estimatedRate) }
-        let biasLog = logs.reduce(0, +) / Double(logs.count)
+        let biasLog = FillUpIntervalCalibrator.combinedBiasLog(tripLogs: logs, intervals: intervals)
+            ?? logs.reduce(0, +) / Double(logs.count)
         row.biasLog = biasLog
         row.bias = min(1.30, max(0.75, exp(biasLog)))
 
@@ -100,6 +108,40 @@ enum TripFuelCalibrationService {
             )
             TripRollupDelta.update(trip, from: previous, in: context)
         }
+    }
+
+    /// Stored trip volumes already include the current bias; dividing it out keeps the
+    /// interval ratio against the uncalibrated estimate, so a rebuild does not feed on itself.
+    private static func fillUpIntervals(vehicleID: UUID, priorBias: Double, in context: ModelContext) -> [FillUpInterval] {
+        let records = FillUpIntervalCalibrator.records(vehicleID: vehicleID, in: context)
+        guard !records.fills.isEmpty else { return [] }
+        let divisor = priorBias > 0 ? priorBias : 1
+        let trips = records.trips.map { slice in
+            TripFuelSlice(
+                date: slice.date,
+                distanceMeters: slice.distanceMeters,
+                estimatedVolume: slice.estimatedVolume.map { $0 / divisor }
+            )
+        }
+        return FillUpIntervalCalibrator.intervals(fills: records.fills, trips: trips)
+    }
+
+    private static func applyIntervalOnlyCalibration(_ intervals: [FillUpInterval], to row: VehicleFuelCalibration) {
+        let biasLog = FillUpIntervalCalibrator.combinedBiasLog(tripLogs: [], intervals: intervals) ?? 0
+        row.biasLog = biasLog
+        row.bias = min(1.30, max(0.75, exp(biasLog)))
+        let measured = intervals.reduce(0) { $0 + $1.litres }
+        let absError = intervals.reduce(0) { $0 + abs($1.litres - ($1.estimatedLitres ?? $1.litres)) }
+        row.wape = measured > 0 ? absError / measured : 0
+        row.maeRate = intervals.reduce(0) { $0 + abs($1.measuredPer100 - ($1.estimatedPer100 ?? $1.measuredPer100)) }
+            / Double(intervals.count)
+        let effective = intervals.reduce(0) { $0 + FillUpIntervalCalibrator.weight(of: $1) }
+        row.confidence = min(1, effective / 20)
+        row.speedWeight = 1
+        row.idleWeight = 1
+        row.transientWeight = 1
+        row.coldWeight = 1
+        row.updatedAt = Date()
     }
 
     private struct Sample {

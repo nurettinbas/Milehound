@@ -1367,10 +1367,6 @@ struct TripDetailEditPanel: View {
         VehicleOdometerService.tripUpdated(trip, previous: previousOdometer, in: modelContext)
         TripRollupService.update(trip, from: previousRollup, in: modelContext)
         TripFuelDependencyService.invalidateSuccessor(of: trip, in: modelContext)
-        if consumptionChanged, let vehicleID = trip.vehicleID {
-            TripFuelCalibrationService.rebuild(for: vehicleID, in: modelContext)
-            TripFuelCalibrationService.recomputeVehicleTrips(vehicleID: vehicleID, in: modelContext)
-        }
         if let journal = trip.journal {
             TravelJournalTotals.refresh(journal)
         } else {
@@ -1378,6 +1374,10 @@ struct TripDetailEditPanel: View {
         }
         originalNoteText = noteText
         try? modelContext.save()
+        if consumptionChanged, let vehicleID = trip.vehicleID {
+            let refresh = onDisplayRefresh
+            TripFuelRecomputeScheduler.shared.schedule(vehicleID: vehicleID) { refresh() }
+        }
         VehicleCareNotificationScheduler.evaluateKmReminders(for: trip.vehicleID, in: modelContext)
         ToastPresenter.shared.show(.tripSaved)
         onDisplayRefresh()

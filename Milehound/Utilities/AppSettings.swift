@@ -111,6 +111,7 @@ final class AppSettings {
         static let workHourStart = "smartCategory.workHourStart"
         static let workHourEnd = "smartCategory.workHourEnd"
         static let dismissedJournalSuggestions = "journal.dismissedSuggestions"
+        static let intelligenceSuggestionsEnabled = "intelligence.suggestionsEnabled"
     }
 
     init(userDefaults: UserDefaults? = nil) {
@@ -159,6 +160,9 @@ final class AppSettings {
         )
         if resolvedDefaults.object(forKey: Key.smartCategorySuggestionsEnabled) != nil {
             smartCategorySuggestionsEnabled = resolvedDefaults.bool(forKey: Key.smartCategorySuggestionsEnabled)
+        }
+        if resolvedDefaults.object(forKey: Key.intelligenceSuggestionsEnabled) != nil {
+            intelligenceSuggestionsEnabled = resolvedDefaults.bool(forKey: Key.intelligenceSuggestionsEnabled)
         }
         workHourStart = Self.clampedHourValue(
             resolvedDefaults.object(forKey: Key.workHourStart) == nil
@@ -394,6 +398,11 @@ final class AppSettings {
     /// Smart category suggestions after a trip ends. Default on.
     var smartCategorySuggestionsEnabled: Bool = true {
         didSet { defaults.set(smartCategorySuggestionsEnabled, forKey: Key.smartCategorySuggestionsEnabled) }
+    }
+
+    /// Master switch for on-device Apple Intelligence text and suggestions. Siri and Spotlight answers ignore it.
+    var intelligenceSuggestionsEnabled: Bool = true {
+        didSet { defaults.set(intelligenceSuggestionsEnabled, forKey: Key.intelligenceSuggestionsEnabled) }
     }
 
     /// Inclusive local start hour for the weekday work-hours heuristic (default 9).

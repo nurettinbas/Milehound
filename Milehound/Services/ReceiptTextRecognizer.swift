@@ -7,18 +7,31 @@ struct ReceiptTextLine: Equatable, Sendable {
     let box: CGRect
 }
 
+/// Text lines plus QR payloads from one Vision pass over the same image.
+struct ReceiptVisionResult: Equatable, Sendable {
+    let lines: [ReceiptTextLine]
+    let barcodePayloads: [String]
+}
+
 /// Apple Vision text recognition. Runs on the device only: no network, no third-party model.
 enum ReceiptTextRecognizer {
     private static let preferredLanguages = ["tr-TR", "en-US"]
 
     static func recognize(_ image: UIImage) async throws -> [ReceiptTextLine] {
+        try await scan(image).lines
+    }
+
+    /// OCR and QR detection share one `VNImageRequestHandler.perform`, so the image is decoded once.
+    static func scan(_ image: UIImage) async throws -> ReceiptVisionResult {
         try await Task.detached(priority: .userInitiated) {
-            try recognizeSync(image)
+            try scanSync(image)
         }.value
     }
 
-    private static func recognizeSync(_ image: UIImage) throws -> [ReceiptTextLine] {
+    private static func scanSync(_ image: UIImage) throws -> ReceiptVisionResult {
         guard let cgImage = image.cgImage else { throw RecognizerError.invalidImage }
+        let barcodes = VNDetectBarcodesRequest()
+        barcodes.symbologies = [.qr]
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         // Language correction rewrites digit runs into words; totals need the raw characters.
@@ -34,10 +47,11 @@ enum ReceiptTextRecognizer {
             orientation: CGImagePropertyOrientation(image.imageOrientation),
             options: [:]
         )
-        try handler.perform([request])
+        try handler.perform([request, barcodes])
 
+        let payloads = (barcodes.results ?? []).compactMap(\.payloadStringValue)
         let observations = request.results ?? []
-        return observations.compactMap { observation in
+        let lines: [ReceiptTextLine] = observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let vision = observation.boundingBox
             let box = CGRect(
@@ -48,6 +62,7 @@ enum ReceiptTextRecognizer {
             )
             return ReceiptTextLine(text: candidate.string, box: box)
         }
+        return ReceiptVisionResult(lines: lines, barcodePayloads: payloads)
     }
 
     enum RecognizerError: Error {

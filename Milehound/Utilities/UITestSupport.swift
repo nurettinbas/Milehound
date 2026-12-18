@@ -124,6 +124,25 @@ enum UITestSupport {
         #endif
     }
 
+    /// Recap clock under UI tests. Default is 15 March next year (off-season; the sample trip,
+    /// dated now, falls in "last year"). `-UITesting.recapSeason` is 3 January next year (story window).
+    static var recapNowOverride: Date? {
+        #if DEBUG
+        guard isEnabled else { return nil }
+        let calendar = Calendar.current
+        let nextYear = calendar.component(.year, from: Date()) + 1
+        let inSeason = ProcessInfo.processInfo.arguments.contains("-UITesting.recapSeason")
+        return calendar.date(from: DateComponents(
+            year: nextYear,
+            month: inSeason ? 1 : 3,
+            day: inSeason ? 3 : 15,
+            hour: 12
+        ))
+        #else
+        nil
+        #endif
+    }
+
     /// `MilehoundTests` runs inside the app process (`TEST_HOST`); side effects must not touch host UI.
     static var isUnitTesting: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil

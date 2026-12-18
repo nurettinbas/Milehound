@@ -23,14 +23,14 @@ enum RecapNotificationScheduler {
                 year: year,
                 seen: UserDefaults.standard.bool(forKey: RecapYearPolicy.seenKey(for: year)),
                 notified: UserDefaults.standard.bool(forKey: RecapNotificationPolicy.notifiedKey(for: year)),
-                hasData: yearHasData(year, in: context, calendar: calendar)
+                hasData: RecapYearPolicy.yearHasData(year, in: context, calendar: calendar)
             )
         }
         let inProgressPlan = RecapEnqueuePlan(
             year: inProgress,
             seen: UserDefaults.standard.bool(forKey: RecapYearPolicy.seenKey(for: inProgress)),
             notified: UserDefaults.standard.bool(forKey: RecapNotificationPolicy.notifiedKey(for: inProgress)),
-            hasData: yearHasData(inProgress, in: context, calendar: calendar)
+            hasData: RecapYearPolicy.yearHasData(inProgress, in: context, calendar: calendar)
         )
         UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
             let ids = requests.map(\.identifier).filter { $0.hasPrefix(idPrefix) }
@@ -75,26 +75,6 @@ enum RecapNotificationScheduler {
         } else if RecapNotificationPolicy.catchUpYear(now: now, calendar: calendar) == plan.year {
             deliverCatchUp(year: plan.year)
         }
-    }
-
-    @MainActor
-    private static func yearHasData(_ year: Int, in context: ModelContext, calendar: Calendar) -> Bool {
-        if let cached = YearRecapCache.load(year: year) {
-            return cached.hasData
-        }
-        guard
-            let yearStart = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
-            let yearEnd = calendar.date(byAdding: .year, value: 1, to: yearStart)
-        else { return false }
-        let descriptor = FetchDescriptor<TripDailyRollup>(
-            predicate: #Predicate { rollup in
-                rollup.dayStart >= yearStart && rollup.dayStart < yearEnd
-            }
-        )
-        let rollups = (try? context.fetch(descriptor)) ?? []
-        let tripCount = rollups.reduce(0) { $0 + $1.tripCount }
-        let distance = rollups.reduce(0.0) { $0 + $1.distanceMeters }
-        return tripCount > 0 && distance > 0
     }
 
     private static func schedule(year: Int, fireDate: Date, calendar: Calendar) {

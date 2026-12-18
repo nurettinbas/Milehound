@@ -30,6 +30,28 @@ struct PhotoSourceCopy: Equatable {
             cameraSubtitle: L10n.string("vehicles.care.expense.receipt.camera.subtitle")
         )
     }
+
+    static var odometer: PhotoSourceCopy {
+        PhotoSourceCopy(
+            title: L10n.string("display_reading.odometer.title"),
+            subtitle: L10n.string("display_reading.odometer.source.subtitle"),
+            libraryTitle: L10n.pairingTabVehiclePhotoChoose,
+            librarySubtitle: L10n.string("display_reading.choose.subtitle"),
+            cameraTitle: L10n.pairingTabVehiclePhotoCamera,
+            cameraSubtitle: L10n.string("display_reading.odometer.camera.subtitle")
+        )
+    }
+
+    static var pumpDisplay: PhotoSourceCopy {
+        PhotoSourceCopy(
+            title: L10n.string("display_reading.pump.title"),
+            subtitle: L10n.string("display_reading.pump.source.subtitle"),
+            libraryTitle: L10n.pairingTabVehiclePhotoChoose,
+            librarySubtitle: L10n.string("display_reading.choose.subtitle"),
+            cameraTitle: L10n.pairingTabVehiclePhotoCamera,
+            cameraSubtitle: L10n.string("display_reading.pump.camera.subtitle")
+        )
+    }
 }
 
 /// Premium photo source picker (library / camera) — same blue atmosphere as the rest of Milehound.

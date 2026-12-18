@@ -133,10 +133,14 @@ struct TodayKmQueryIntent: AppIntent {
     nonisolated static var openAppWhenRun: Bool { false }
     nonisolated static var isDiscoverable: Bool { false }
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        let km = TodayKmProvider.todayKilometers()
-        let spoken = String(format: "%.1f km", km)
-        return .result(value: spoken)
+        let output = await IntentQueryRunner.run(MilehoundQuery(topic: .distance, period: .today))
+        guard let answer = output.answer else { return .result(value: output.sentence) }
+        if case .distance(let meters)? = answer.primary {
+            return .result(value: DateFormatters.formatDistance(meters))
+        }
+        return .result(value: DateFormatters.formatDistance(TodayKmProvider.todayKilometers() * 1_000))
     }
 }
 
@@ -188,6 +192,61 @@ struct MilehoundShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "shortcut.stop.title",
             systemImageName: "stop.circle"
+        )
+        AppShortcut(
+            intent: PeriodSummaryIntent(),
+            phrases: [
+                "\(.applicationName) \(\.$period) kaç km yaptım",
+                "\(.applicationName) ile \(\.$period) ne kadar yol yaptım",
+                "How far did I drive \(\.$period) in \(.applicationName)",
+                "\(.applicationName) distance \(\.$period)"
+            ],
+            shortTitle: "intent.period_summary.title",
+            systemImageName: "road.lanes"
+        )
+        AppShortcut(
+            intent: ExpenseQueryIntent(),
+            phrases: [
+                "\(.applicationName) \(\.$period) ne kadar harcadım",
+                "\(.applicationName) ile \(\.$question)",
+                "How much did I spend \(\.$period) in \(.applicationName)",
+                "\(.applicationName) \(\.$question)"
+            ],
+            shortTitle: "intent.expense_query.title",
+            systemImageName: "turkishlirasign.circle"
+        )
+        AppShortcut(
+            intent: NextServiceIntent(),
+            phrases: [
+                "\(.applicationName) bakım ne zaman",
+                "\(.applicationName) ile sıradaki bakım",
+                "When is my next service in \(.applicationName)",
+                "\(.applicationName) next service"
+            ],
+            shortTitle: "intent.next_service.title",
+            systemImageName: "wrench.and.screwdriver"
+        )
+        AppShortcut(
+            intent: FuelRangeIntent(),
+            phrases: [
+                "\(.applicationName) depoda ne kadar yakıt var",
+                "\(.applicationName) menzil",
+                "How much range is left in \(.applicationName)",
+                "\(.applicationName) fuel range"
+            ],
+            shortTitle: "intent.fuel_range.title",
+            systemImageName: "fuelpump"
+        )
+        AppShortcut(
+            intent: LastTripIntent(),
+            phrases: [
+                "\(.applicationName) son yolculuğum",
+                "\(.applicationName) ile son yolculuk",
+                "Show my last trip in \(.applicationName)",
+                "\(.applicationName) last trip"
+            ],
+            shortTitle: "intent.last_trip.title",
+            systemImageName: "car"
         )
     }
 }

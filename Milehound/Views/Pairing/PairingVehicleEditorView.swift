@@ -5,6 +5,7 @@ import UIKit
 enum PairingVehicleFocusedField: Hashable {
     case name
     case consumption
+    case tankCapacity
     case odometer
     case chargePrice
 
@@ -12,7 +13,8 @@ enum PairingVehicleFocusedField: Hashable {
         switch self {
         case .name: nil
         case .consumption: .name
-        case .odometer: .consumption
+        case .tankCapacity: .consumption
+        case .odometer: isElectric ? .consumption : .tankCapacity
         case .chargePrice: .odometer
         }
     }
@@ -20,7 +22,8 @@ enum PairingVehicleFocusedField: Hashable {
     func next(isElectric: Bool) -> PairingVehicleFocusedField? {
         switch self {
         case .name: .consumption
-        case .consumption: .odometer
+        case .consumption: isElectric ? .odometer : .tankCapacity
+        case .tankCapacity: .odometer
         case .odometer: isElectric ? .chargePrice : nil
         case .chargePrice: nil
         }
@@ -30,6 +33,7 @@ enum PairingVehicleFocusedField: Hashable {
         switch self {
         case .name: L10n.pairingTabVehicleName
         case .consumption: consumptionLabel
+        case .tankCapacity: L10n.string("vehicles.tank_capacity")
         case .odometer: L10n.string("vehicles.odometer.title")
         case .chargePrice: L10n.pairingTabChargePrice
         }
@@ -137,6 +141,7 @@ struct PairingVehicleEditorForm: View {
     @State private var tapHintBadgeOpacity: Double = 1
     @State private var tapHintBounceOffset: CGFloat = 0
     @State private var didPlayTapHintIntro = false
+    @State private var isOdometerReaderPresented = false
 
     private let photoHeroSide: CGFloat = 132
     private let restingBrandRingOpacity: Double = 0.45
@@ -193,6 +198,10 @@ struct PairingVehicleEditorForm: View {
         }
         .dismissKeyboardOnTap(focus: focusedField)
         .dismissKeyboardOnScroll()
+        .displayReadingFlow(.odometer, isPresented: $isOdometerReaderPresented) { result in
+            guard case .odometer(let km) = result else { return }
+            updateDraft { $0.odometerKmText = String(km) }
+        }
         .onAppear {
             // Sheet dismiss / List reappearance must NOT wipe in-progress photo edits.
             if draft == nil {
@@ -272,6 +281,22 @@ struct PairingVehicleEditorForm: View {
         }
         .glassRow(position: .middle)
 
+        if activeDraft.fuelType != .electric {
+            LabeledContent(L10n.string("vehicles.tank_capacity")) {
+                TextField(
+                    L10n.string("vehicles.tank_capacity.placeholder"),
+                    text: draftBinding(\.tankCapacityText)
+                )
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .focused(focusedField, equals: .tankCapacity)
+                .glassInputField()
+                .frame(maxWidth: 120)
+                .accessibilityIdentifier("vehicle.tankCapacity")
+            }
+            .glassRow(position: .middle)
+        }
+
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(L10n.string("vehicles.odometer.title"))
@@ -284,6 +309,12 @@ struct PairingVehicleEditorForm: View {
                     .glassInputField()
                     .frame(maxWidth: 140)
                     .accessibilityIdentifier("vehicle.odometer")
+                GlassToolbarCircleButton(systemName: "camera.viewfinder") {
+                    focusedField.wrappedValue = nil
+                    isOdometerReaderPresented = true
+                }
+                .accessibilityLabel(L10n.string("display_reading.odometer.title"))
+                .accessibilityIdentifier("vehicle.odometer.read")
             }
             Text(L10n.string("vehicles.odometer.footer"))
                 .font(.caption)

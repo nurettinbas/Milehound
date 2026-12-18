@@ -310,8 +310,11 @@ struct MilehoundApp: App {
         switch phase {
         case .background:
             didEnterBackground = true
+            IntelligenceGate.shared.setForeground(false)
             runtime.suspendIdleMonitoringIfNeeded()
+            EntitySpotlightIndexer.shared.refreshIfNeeded(container: modelContainer)
         case .active:
+            IntelligenceGate.shared.setForeground(true)
             runtime.bootstrap(container: modelContainer)
             runtime.processPendingRecordingRequests()
             AppNotificationStore.shared.reload()

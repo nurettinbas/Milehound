@@ -196,8 +196,8 @@ struct YearRecapStoryView: View {
                     .ignoresSafeArea()
             }
         }
-        .accessibilityIdentifier("stats.premium.recap.story")
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("stats.premium.recap.story")
         .accessibilityLabel(
             String(format: L10n.string("premium.recap.page_a11y"), playback.pageIndex + 1, max(1, pages.count))
         )

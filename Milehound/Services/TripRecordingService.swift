@@ -1222,6 +1222,7 @@ final class TripRecordingService {
         resetActiveSession()
         if let savedVehicleID {
             VehicleCareNotificationScheduler.evaluateKmReminders(for: savedVehicleID, in: modelContext)
+            VehicleCareNotificationScheduler.evaluateLowFuel(for: savedVehicleID)
         }
         TripStore.syncWidgetWeekDistance(in: modelContext)
         syncExternalState(force: true)

@@ -189,6 +189,7 @@ struct VehicleDetailView: View {
                             .transition(MilehoundMotion.panePushCover(reduceMotion: reduceMotion))
                     } else {
                         careList(showsAtmosphere: false, widePane: true) {
+                            VehicleFuelStatusSection(vehicleID: vehicleID)
                             trackingBlock
                             expensesBlock
                         }
@@ -203,6 +204,7 @@ struct VehicleDetailView: View {
         } else {
             careList(showsAtmosphere: true, widePane: false) {
                 profileBlock(vehicle: vehicle)
+                VehicleFuelStatusSection(vehicleID: vehicleID)
                 trackingBlock
                 expensesBlock
             }

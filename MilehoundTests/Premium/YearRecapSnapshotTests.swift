@@ -118,8 +118,79 @@ final class YearRecapSnapshotTests: XCTestCase {
         let january = calendar.date(from: DateComponents(year: 2027, month: 1, day: 15))!
         let december = calendar.date(from: DateComponents(year: 2026, month: 12, day: 15))!
         XCTAssertEqual(RecapYearPolicy.displayYear(now: january, calendar: calendar), 2026)
-        XCTAssertEqual(RecapYearPolicy.displayYear(now: december, calendar: calendar), 2026)
+        XCTAssertEqual(RecapYearPolicy.displayYear(now: december, calendar: calendar), 2025, "No year-to-date story")
         XCTAssertFalse(RecapYearPolicy.shouldPresent(.empty(year: 2026)))
+    }
+
+    func testStoryHubShowsOnlyFirstWeekOfJanuary() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        }
+        let visible = { (now: Date) in
+            RecapStoryWindowPolicy.isHubVisible(now: now, calendar: calendar) { true }
+        }
+        XCTAssertFalse(visible(date(2026, 12, 31, 23, 59)))
+        XCTAssertTrue(visible(date(2027, 1, 1)))
+        XCTAssertTrue(visible(date(2027, 1, 7, 23, 59)))
+        XCTAssertFalse(visible(date(2027, 1, 8)))
+        XCTAssertFalse(visible(date(2027, 3, 15, 12)))
+        XCTAssertFalse(RecapStoryWindowPolicy.isHubVisible(now: date(2027, 1, 3), calendar: calendar) { false })
+    }
+
+    func testStoryHubSkipsTheDataCheckOutsideTheWindow() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let march = calendar.date(from: DateComponents(year: 2027, month: 3, day: 15))!
+        var checked = false
+        _ = RecapStoryWindowPolicy.isHubVisible(now: march, calendar: calendar) {
+            checked = true
+            return true
+        }
+        XCTAssertFalse(checked)
+    }
+
+    func testRecapSnapshotBuildsInJanuaryOrForALink() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let lateJanuary = calendar.date(from: DateComponents(year: 2027, month: 1, day: 20))!
+        let march = calendar.date(from: DateComponents(year: 2027, month: 3, day: 15))!
+        XCTAssertTrue(RecapStoryWindowPolicy.buildsSnapshot(now: lateJanuary, calendar: calendar, pendingPlay: false))
+        XCTAssertFalse(RecapStoryWindowPolicy.buildsSnapshot(now: march, calendar: calendar, pendingPlay: false))
+        XCTAssertTrue(RecapStoryWindowPolicy.buildsSnapshot(now: march, calendar: calendar, pendingPlay: true))
+    }
+
+    func testRecapSectionOrderLeadsWithTheStoryInTheWindow() {
+        XCTAssertEqual(RecapSection.order(storyHubVisible: true), [.recap, .awards, .badges, .routes, .forecast])
+        XCTAssertEqual(RecapSection.order(storyHubVisible: false), [.awards, .badges, .routes, .forecast])
+    }
+
+    func testRecapClockIsTheWallClockOutsideUITests() {
+        XCTAssertNil(UITestSupport.recapNowOverride)
+        XCTAssertEqual(RecapClock.now().timeIntervalSinceNow, 0, accuracy: 5)
+    }
+
+    func testLastTripWidgetFallbackOpensTheAppWithoutTheStory() {
+        XCTAssertEqual(MilehoundDeepLink.openApp.host, "open")
+        XCTAssertTrue(MilehoundDeepLink.handle(MilehoundDeepLink.openApp))
+        XCTAssertNotEqual(MilehoundDeepLink.openApp, MilehoundDeepLink.statsRecap)
+    }
+
+    @MainActor
+    func testYearHasDataReadsRollupsWhenNothingIsCached() throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let context = container.mainContext
+        let calendar = Calendar.current
+        YearRecapCache.invalidate(year: 2019)
+        XCTAssertFalse(RecapYearPolicy.yearHasData(2019, in: context, calendar: calendar))
+        let start = calendar.date(from: DateComponents(year: 2019, month: 5, day: 4, hour: 9))!
+        let trip = Trip(startedAt: start, endedAt: start.addingTimeInterval(1_800), distanceMeters: 12_000)
+        context.insert(trip)
+        TripRollupService.add(trip, in: context)
+        try context.save()
+        XCTAssertTrue(RecapYearPolicy.yearHasData(2019, in: context, calendar: calendar))
+        YearRecapCache.invalidate(year: 2019)
     }
 
     func testRecapNotificationPolicyIsJanuaryOnlyAndSkipsSeen() {

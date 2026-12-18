@@ -6,6 +6,8 @@ struct ExpenseReceiptScanSheet: View {
     let fileName: String
     let onUse: (Int) -> Void
     let onDismiss: () -> Void
+    /// Fuel expenses only: litres from the pump QR or text, applied with the amount.
+    var onFuelFields: ((ReceiptFuelFields) -> Void)? = nil
 
     private enum Phase: Equatable {
         case scanning
@@ -14,8 +16,6 @@ struct ExpenseReceiptScanSheet: View {
         case failed
     }
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.shellPalette) private var shellPalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable private var settings = AppSettings.shared
     @Namespace private var chipNamespace
@@ -23,9 +23,7 @@ struct ExpenseReceiptScanSheet: View {
     @State private var image: UIImage?
     @State private var phase: Phase = .scanning
     @State private var selected: ReceiptAmountCandidate?
-    @State private var sweep = false
-
-    private static let imageMaxHeight: CGFloat = 340
+    @State private var fuelFields: ReceiptFuelFields?
 
     var body: some View {
         ScrollView {
@@ -33,6 +31,18 @@ struct ExpenseReceiptScanSheet: View {
                 header
                 receiptImage
                 resultBlock
+                if let litres = fuelFields?.litres, case .found = phase {
+                    GlassNoticeCallout(
+                        systemImage: "fuelpump.fill",
+                        title: String(
+                            format: L10n.string("vehicles.care.expense.receipt.scan.litres"),
+                            litres.formatted(.number.precision(.fractionLength(0...2)).locale(DateFormatters.currentLocale))
+                        ),
+                        message: L10n.string("vehicles.care.expense.receipt.scan.litres.message"),
+                        tone: .info
+                    )
+                    .accessibilityIdentifier("vehicles.care.expense.receipt.scan.litres")
+                }
                 GlassNoticeCallout(
                     systemImage: "exclamationmark.triangle.fill",
                     title: L10n.string("vehicles.care.expense.receipt.scan.warning.title"),
@@ -78,77 +88,12 @@ struct ExpenseReceiptScanSheet: View {
         }
     }
 
-    @ViewBuilder
     private var receiptImage: some View {
-        let shape = RoundedRectangle(cornerRadius: GlassTokens.cardRadius, style: .continuous)
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .overlay {
-                        GeometryReader { proxy in
-                            ZStack(alignment: .topLeading) {
-                                if case .scanning = phase, !reduceMotion {
-                                    scanSweep(height: proxy.size.height)
-                                }
-                                if let box = selected?.box {
-                                    highlight(box, in: proxy.size)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxHeight: Self.imageMaxHeight)
-                    .frame(maxWidth: .infinity)
-            } else {
-                shape
-                    .fill(Color.white.opacity(0.12))
-                    .frame(height: Self.imageMaxHeight * 0.6)
-                    .overlay { VehicleInspectLoader(size: .hero) }
-            }
-        }
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.28 : 0.56), lineWidth: 1)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func highlight(_ box: CGRect, in size: CGSize) -> some View {
-        let pad: CGFloat = 6
-        let rect = CGRect(
-            x: box.minX * size.width - pad,
-            y: box.minY * size.height - pad,
-            width: box.width * size.width + pad * 2,
-            height: box.height * size.height + pad * 2
-        )
-        let tint = shellPalette.tintColor(for: colorScheme)
-        return RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(tint.opacity(0.18))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(tint, lineWidth: 2)
-            }
-            .frame(width: rect.width, height: rect.height)
-            .offset(x: rect.minX, y: rect.minY)
-            .animation(reduceMotion ? nil : MilehoundMotion.cardSpring, value: rect)
-            .transition(.opacity)
-    }
-
-    private func scanSweep(height: CGFloat) -> some View {
-        let tint = shellPalette.tintColor(for: colorScheme)
-        return LinearGradient(
-            colors: [tint.opacity(0), tint.opacity(0.45), tint.opacity(0)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: 56)
-        .offset(y: sweep ? height - 28 : -28)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                sweep = true
-            }
-        }
+        let isScanning: Bool = {
+            if case .scanning = phase { return true }
+            return false
+        }()
+        return ScanPhotoPreview(image: image, isScanning: isScanning, highlight: selected?.box)
     }
 
     @ViewBuilder
@@ -252,6 +197,7 @@ struct ExpenseReceiptScanSheet: View {
                 let current = selected ?? scan.best
                 Button {
                     MilehoundHaptics.selection()
+                    if let fuelFields { onFuelFields?(fuelFields) }
                     onUse(current.wholeUnits)
                 } label: {
                     Text(L10n.string("vehicles.care.expense.receipt.scan.use"))
@@ -293,8 +239,12 @@ struct ExpenseReceiptScanSheet: View {
         }
         image = loaded
         do {
-            let lines = try await ReceiptTextRecognizer.recognize(loaded)
+            let vision = try await ReceiptTextRecognizer.scan(loaded)
+            let lines = vision.lines
             guard !Task.isCancelled else { return }
+            if onFuelFields != nil {
+                fuelFields = ReceiptFuelFieldsParser.parse(payloads: vision.barcodePayloads, lines: lines)
+            }
             let next: Phase
             if let scan = ReceiptAmountParser.parse(lines) {
                 next = .found(scan)

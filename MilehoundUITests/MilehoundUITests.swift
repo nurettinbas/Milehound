@@ -251,38 +251,6 @@ final class MilehoundUITests: MilehoundUITestCase {
         XCTAssertTrue(saveButton.waitForExistence(timeout: 10))
     }
 
-    func testYearTabShowsPremiumRecapCard() {
-        XCTAssertTrue(yearTab.waitForExistence(timeout: uiTimeout))
-        yearTab.tap()
-        XCTAssertTrue(app.navigationBars.element.waitForExistence(timeout: 15))
-
-        let recap = app.descendants(matching: .any)["stats.premium.recap"]
-        for _ in 0..<12 {
-            if recap.waitForExistence(timeout: 1), recap.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(recap.waitForExistence(timeout: uiTimeout), "Year recap sits on the Recap tab")
-
-        let play = app.buttons["stats.premium.recap.play"]
-        if play.waitForExistence(timeout: 8) {
-            play.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["stats.premium.recap.story"].waitForExistence(timeout: 8))
-            XCTAssertTrue(app.descendants(matching: .any)["stats.premium.recap.segments"].waitForExistence(timeout: 5))
-            let forward = app.descendants(matching: .any)["stats.premium.recap.forward"]
-            if forward.waitForExistence(timeout: 2) {
-                forward.tap()
-            }
-            let back = app.descendants(matching: .any)["stats.premium.recap.back"]
-            if back.waitForExistence(timeout: 2) {
-                back.tap()
-            }
-            let close = app.buttons["stats.premium.recap.close"]
-            XCTAssertTrue(close.waitForExistence(timeout: 5))
-            close.tap()
-            XCTAssertTrue(app.descendants(matching: .any)["stats.premium.recap"].waitForExistence(timeout: 8))
-        }
-    }
-
     func testStatsFiltersClearResetsToLast7Days() {
         XCTAssertTrue(statsTab.waitForExistence(timeout: uiTimeout))
         statsTab.tap()
@@ -1610,5 +1578,86 @@ final class AchievementSpotlightUITests: MilehoundUITestCase {
         XCTAssertTrue(expanded.waitForExistence(timeout: uiTimeout))
         XCTAssertTrue(newest.waitForExistence(timeout: uiTimeout))
         XCTAssertNotEqual(newest.value as? String, "New", "A plain open must not spotlight")
+    }
+}
+
+/// January story window (`-UITesting.recapSeason` pins the recap clock to 3 January):
+/// the story hub leads the Recap tab and plays.
+class RecapSeasonUITests: MilehoundUITestCase {
+    override var extraLaunchArguments: [String] { ["-UITesting.recapSeason"] }
+
+    var storyHub: XCUIElement { app.descendants(matching: .any)["stats.premium.recap"].firstMatch }
+    var storySection: XCUIElement { app.descendants(matching: .any)["recap.section.recap"].firstMatch }
+    var awardsSection: XCUIElement { app.descendants(matching: .any)["recap.section.awards"].firstMatch }
+
+    func openRecapTab() {
+        XCTAssertTrue(yearTab.waitForExistence(timeout: uiTimeout))
+        yearTab.tap()
+        XCTAssertTrue(app.navigationBars.element.waitForExistence(timeout: uiTimeout))
+    }
+
+    func testStoryHubLeadsTheRecapTab() {
+        openRecapTab()
+        XCTAssertTrue(storyHub.waitForExistence(timeout: uiTimeout), "Story hub shows in the January window")
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: storyHub)
+        XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: uiTimeout), .completed, "Story hub is on screen without scrolling")
+        XCTAssertTrue(awardsSection.waitForExistence(timeout: uiTimeout))
+        XCTAssertLessThan(storySection.frame.minY, awardsSection.frame.minY, "Story sits above Year in Review")
+    }
+
+    func testStoryPlaysAndCloses() {
+        openRecapTab()
+        let play = app.descendants(matching: .any)["stats.premium.recap.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: uiTimeout))
+        play.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["stats.premium.recap.story"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["stats.premium.recap.segments"].waitForExistence(timeout: 5))
+        let forward = app.descendants(matching: .any)["stats.premium.recap.forward"]
+        if forward.waitForExistence(timeout: 2) {
+            forward.tap()
+        }
+        let back = app.descendants(matching: .any)["stats.premium.recap.back"]
+        if back.waitForExistence(timeout: 2) {
+            back.tap()
+        }
+        let close = app.buttons["stats.premium.recap.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(storyHub.waitForExistence(timeout: 8))
+    }
+}
+
+/// Same window on the upright Duo: the story leads the leading column, never full width.
+final class RecapSeasonDuoUITests: RecapSeasonUITests {
+    override var extraLaunchArguments: [String] {
+        super.extraLaunchArguments + ["-milehound.layout.debugClass", "duoOpen"]
+    }
+
+    func testStoryStaysInTheLeadingColumn() {
+        openRecapTab()
+        let badges = app.descendants(matching: .any)["recap.section.badges"].firstMatch
+        XCTAssertTrue(storySection.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(awardsSection.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(badges.waitForExistence(timeout: uiTimeout))
+        XCTAssertEqual(storyHub.frame.minX, awardsSection.frame.minX, accuracy: 24, "Story and awards share a column")
+        XCTAssertLessThan(storySection.frame.minY, awardsSection.frame.minY, "Story leads that column")
+        XCTAssertLessThanOrEqual(storyHub.frame.maxX, badges.frame.minX + 1, "Story does not span into the trailing column")
+    }
+}
+
+/// Default UI-test clock is 15 March: no story hub, but the link still plays last year's story.
+final class RecapOffSeasonUITests: MilehoundUITestCase {
+    func testStoryHubIsHiddenButTheLinkPlaysTheStory() throws {
+        XCTAssertTrue(yearTab.waitForExistence(timeout: uiTimeout))
+        yearTab.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["recap.section.awards"].firstMatch.waitForExistence(timeout: uiTimeout))
+        XCTAssertFalse(app.descendants(matching: .any)["stats.premium.recap"].firstMatch.exists, "No story hub off-season")
+
+        app.open(URL(string: "milehound://stats/recap")!)
+        XCTAssertTrue(app.descendants(matching: .any)["stats.premium.recap.story"].waitForExistence(timeout: uiTimeout))
+        let close = app.buttons["stats.premium.recap.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["stats.premium.recap"].firstMatch.waitForExistence(timeout: 2))
     }
 }

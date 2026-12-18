@@ -99,6 +99,8 @@ enum GlassTokens {
     /// Overlay toolbar circle (Year recap story Share/Close).
     /// Matches camera overlay hit size (`GlassToolbarControlBackground` 44pt).
     static let toolbarControlCircleSide: CGFloat = 44
+    /// Dismiss circle on `GlassIntelligenceSuggestionChip`. Keeps the 44 pt hit target.
+    static let intelligenceDismissSide: CGFloat = toolbarControlCircleSide
     /// Gap between independent 44pt toolbar circles (Trip detail Share/collapse, Year recap).
     static let toolbarCircleClusterSpacing: CGFloat = 16
     /// Gap between side-column circles, and between that stack and the tab bar platter.
@@ -1975,6 +1977,53 @@ struct GlassNoticeCallout: View {
         case .info: return GlassText.primary(for: colorScheme)
         case .caution: return GlassSemantic.paused(for: colorScheme)
         }
+    }
+}
+
+/// On-device Apple Intelligence suggestion: sparkles glyph, one line of text, Apply and dismiss.
+/// Shown only when `IntelligenceGate.canGenerate`. Never auto-applies.
+struct GlassIntelligenceSuggestionChip: View {
+    let text: String
+    var applyTitle: String = L10n.string("intelligence.suggestion.apply")
+    var onApply: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.body.weight(.semibold))
+                .glassPrimaryInk()
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.subheadline)
+                .glassPrimaryInk()
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let onApply {
+                Button(applyTitle, action: onApply)
+                    .milehoundCompactProminentButton()
+                    .accessibilityIdentifier("intelligence.suggestion.apply")
+            }
+            if let onDismiss {
+                GlassToolbarCircleButton(systemName: "xmark", side: GlassTokens.intelligenceDismissSide, action: onDismiss)
+                    .accessibilityLabel(L10n.string("intelligence.suggestion.dismiss"))
+                    .accessibilityIdentifier("intelligence.suggestion.dismiss")
+            }
+        }
+        .glassNestedChoice(isSelected: false)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("intelligence.suggestion")
+    }
+}
+
+/// Caption under a generated sentence so it never reads as a measured value.
+struct GlassIntelligenceAttribution: View {
+    var body: some View {
+        Label(L10n.string("intelligence.attribution"), systemImage: "sparkles")
+            .font(.caption2)
+            .glassSecondaryInk()
+            .accessibilityIdentifier("intelligence.attribution")
     }
 }
 

@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Focused unit-test runner with live progress, hang detection and resume.
+"""Test runner with live progress, time-left estimate, hang detection and resume.
 
 Usage:
-  python3 scripts/test_focus.py                 # turn-guidance suite
-  python3 scripts/test_focus.py --suite all     # every MilehoundTests class
+  python3 scripts/test_focus.py                         # turn-guidance suite (unit)
+  python3 scripts/test_focus.py --suite all             # every MilehoundTests class
+  python3 scripts/test_focus.py --suite all --target all  # unit + UI tests (what run_tests.sh uses)
+  python3 scripts/test_focus.py --suite recap --target all
   python3 scripts/test_focus.py --only RouteMatcherTests[/testName]
-  python3 scripts/test_focus.py --resume        # unfinished + failed tests of the last run
-  python3 scripts/test_focus.py --failed        # only the failures of the last run
-  python3 scripts/test_focus.py --no-build      # skip build-for-testing
+  python3 scripts/test_focus.py --resume                # unfinished + failed tests of the last run
+  python3 scripts/test_focus.py --failed                # only the failures of the last run
+  python3 scripts/test_focus.py --no-build              # skip build-for-testing
 
-Environment: DESTINATION overrides the simulator (xcodebuild -destination value).
+Live line (one updating line in a terminal; a new line every 5 % or 15 s when piped):
+  [████████░░░░░░░░░░░░]  41%  552/1344  ✓548 ✗2 ↷2  06:12 geçti  ~08:40 kaldı  ▶ Class/testName
+
+Environment: DESTINATION overrides the simulator (xcodebuild -destination value);
+PAD_DESTINATION adds an iPad pass after the iPhone pass.
 State lives in build/test-focus/: last-run.json (per-test results, written as tests finish),
+durations.json (per-test seconds across runs, feeds the time-left estimate),
 run.log (full xcodebuild output), hang-*.txt (stack samples of tests that stopped moving).
 """
 
@@ -30,10 +37,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STATE_DIR = ROOT / "build" / "test-focus"
 STATE_FILE = STATE_DIR / "last-run.json"
+DURATIONS_FILE = STATE_DIR / "durations.json"
 LOG_FILE = STATE_DIR / "run.log"
 DERIVED = ROOT / "build" / "DerivedData"
-TEST_ROOT = ROOT / "MilehoundTests"
-TARGET = "MilehoundTests"
+TARGETS = {
+    "unit": ("MilehoundTests", ROOT / "MilehoundTests"),
+    "ui": ("MilehoundUITests", ROOT / "MilehoundUITests"),
+}
 
 SUITES = {
     "turn": [
@@ -46,12 +56,20 @@ SUITES = {
         "TurnApproachSnapshotTests",
         "LiveFollowPlannedRouteSnapshotTests",
     ],
+    "recap": [
+        "YearRecapSnapshotTests",
+        "YearRecapLayoutSnapshotTests",
+        "TabSelectionTests",
+        "AppNotificationStoreTests",
+        "RecapSeasonUITests",
+        "RecapSeasonDuoUITests",
+        "RecapOffSeasonUITests",
+    ],
 }
 
-PER_TEST_ALLOWANCE = 60
-MAX_TEST_ALLOWANCE = 180
-# Below the per-test allowance, so the stack is sampled before xcodebuild kills the test.
-HANG_WARN_SECONDS = 45
+# Unit tests finish in seconds; a UI test launches the app, so it gets a longer leash.
+ALLOWANCE = {"unit": (60, 180, 45), "ui": (240, 600, 180)}  # default, maximum, hang warning
+FALLBACK_SECONDS = {"unit": 0.5, "ui": 25.0}
 
 CASE_RE = re.compile(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' (started|passed|failed|skipped)(?: \((\d+\.\d+) seconds\))?")
 TIMEOUT_RE = re.compile(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' exceeded execution time allowance")
@@ -59,9 +77,14 @@ ERROR_RE = re.compile(r"error: -\[(\w+)\.(\w+) (\w+)\] : (.*)")
 PNG_RE = re.compile(r"file://(\S+?\.png)")
 RESTART_RE = re.compile(r"Restarting after unexpected exit, crash, or test timeout")
 COMPILE_RE = re.compile(r"^(SwiftCompile|CompileSwift|CompileC) ")
+CLASS_RE = re.compile(r"^\s*(?:final\s+|open\s+)?class\s+(\w+)\s*:\s*(\w+)", re.M)
+FUNC_RE = re.compile(r"^\s*(?:@MainActor\s+)?(?:override\s+)?func (test\w*)\s*\(", re.M)
 
 IS_TTY = sys.stdout.isatty()
 BAR_WIDTH = 20
+PIPED_EVERY_PERCENT = 5
+PIPED_EVERY_SECONDS = 15
+PIPED_MIN_GAP_SECONDS = 3
 
 
 def say(text: str = "") -> None:
@@ -72,34 +95,74 @@ def say(text: str = "") -> None:
 
 def live(text: str) -> None:
     if IS_TTY:
-        sys.stdout.write("\r\033[K" + text[: max(20, os.get_terminal_size().columns - 1)])
+        try:
+            width = os.get_terminal_size().columns - 1
+        except OSError:
+            width = 160
+        sys.stdout.write("\r\033[K" + text[: max(20, width)])
         sys.stdout.flush()
 
 
 def clock(seconds: float) -> str:
-    seconds = int(seconds)
+    seconds = int(max(0, seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
 # ---------------------------------------------------------------- selection
 
-def class_files() -> dict[str, Path]:
-    found: dict[str, Path] = {}
-    pattern = re.compile(r"^\s*(?:final\s+)?class\s+(\w+)\s*:\s*XCTestCase", re.M)
-    for path in TEST_ROOT.rglob("*.swift"):
-        for name in pattern.findall(path.read_text(encoding="utf-8", errors="ignore")):
-            found[name] = path
-    return found
+class Catalog:
+    """Test classes in the chosen targets, with inheritance (UI cases subclass a base case)."""
 
+    def __init__(self, kinds: list[str]):
+        self.target_of: dict[str, str] = {}
+        self.kind_of: dict[str, str] = {}
+        self.parent: dict[str, str] = {}
+        self.own_tests: dict[str, list[str]] = {}
+        for kind in kinds:
+            target, folder = TARGETS[kind]
+            for path in folder.rglob("*.swift"):
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                matches = list(CLASS_RE.finditer(text))
+                for index, match in enumerate(matches):
+                    end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+                    name, parent = match.group(1), match.group(2)
+                    self.parent[name] = parent
+                    self.target_of[name] = target
+                    self.kind_of[name] = kind
+                    self.own_tests[name] = FUNC_RE.findall(text[match.start():end])
+        self.classes = sorted(name for name in self.parent if self._is_test_case(name))
 
-def static_tests(classes: list[str], files: dict[str, Path]) -> list[str]:
-    """Fallback count: `func test…` per class file (one class per file in this repo)."""
-    tests: list[str] = []
-    for name in classes:
-        text = files[name].read_text(encoding="utf-8", errors="ignore")
-        for test in re.findall(r"^\s*(?:@MainActor\s+)?func (test\w*)\s*\(", text, re.M):
-            tests.append(f"{name}/{test}")
-    return tests
+    def _is_test_case(self, name: str) -> bool:
+        seen = set()
+        while name in self.parent and name not in seen:
+            seen.add(name)
+            name = self.parent[name]
+        return name == "XCTestCase"
+
+    def static_tests(self, name: str) -> list[str]:
+        """Fallback count: own `func test…` plus inherited ones."""
+        names: list[str] = []
+        cursor, seen = name, set()
+        while cursor in self.own_tests and cursor not in seen:
+            seen.add(cursor)
+            names.extend(self.own_tests[cursor])
+            cursor = self.parent.get(cursor, "")
+        return [f"{name}/{test}" for test in dict.fromkeys(names)]
+
+    def kind(self, test: str) -> str:
+        return self.kind_of.get(test.split("/")[0], "unit")
+
+    def only_args(self, selection: list[str], whole_targets: list[str] | None) -> list[str]:
+        if whole_targets:
+            return [f"-only-testing:{target}" for target in whole_targets]
+        args = []
+        for item in selection:
+            target = self.target_of.get(item.split("/")[0])
+            if target:
+                args.append(f"-only-testing:{target}/{item}")
+        return args
 
 
 def enumerate_tests(destination: str, only: list[str]) -> list[str] | None:
@@ -110,9 +173,9 @@ def enumerate_tests(destination: str, only: list[str]) -> list[str] | None:
         "-test-enumeration-style", "flat",
         "-test-enumeration-format", "json",
         "-test-enumeration-output-path", str(out),
-    ] + [f"-only-testing:{TARGET}/{item}" for item in only]
+    ] + only
     try:
-        subprocess.run(cmd, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
+        subprocess.run(cmd, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
         data = json.loads(out.read_text())
     except Exception:
         return None
@@ -138,7 +201,9 @@ def enumerate_tests(destination: str, only: list[str]) -> list[str] | None:
 
 # ---------------------------------------------------------------- xcodebuild
 
-def pick_destination() -> str:
+def pick_destination(explicit: str | None) -> str:
+    if explicit:
+        return explicit
     if os.environ.get("DESTINATION"):
         return os.environ["DESTINATION"]
     listing = subprocess.run(["xcrun", "simctl", "list", "devices", "booted"], capture_output=True, text=True).stdout
@@ -174,8 +239,8 @@ def base_cmd(action: str, destination: str) -> list[str]:
     ]
 
 
-def build(destination: str, log) -> bool:
-    say("▸ Derleme (build-for-testing)…")
+def build(destination: str, log, phase: str) -> bool:
+    say(f"▸ {phase} Derleme (build-for-testing)…")
     started = time.time()
     compiled = 0
     proc = subprocess.Popen(base_cmd("build-for-testing", destination), cwd=ROOT,
@@ -183,6 +248,7 @@ def build(destination: str, log) -> bool:
     errors: list[str] = []
     spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
     tick = 0
+    last_piped = time.time()
     for line in proc.stdout:
         log.write(line)
         if COMPILE_RE.match(line):
@@ -190,7 +256,11 @@ def build(destination: str, log) -> bool:
         if " error: " in line and len(errors) < 15:
             errors.append(line.strip())
         tick += 1
-        live(f"  {spinner[tick % len(spinner)]} derleniyor  {clock(time.time() - started)}  {compiled} adım")
+        text = f"  {spinner[tick % len(spinner)]} derleniyor  {clock(time.time() - started)}  {compiled} adım"
+        live(text)
+        if not IS_TTY and time.time() - last_piped >= PIPED_EVERY_SECONDS:
+            last_piped = time.time()
+            say(text)
     proc.wait()
     if proc.returncode != 0:
         say(f"✗ Derleme başarısız ({clock(time.time() - started)})")
@@ -204,17 +274,59 @@ def build(destination: str, log) -> bool:
 
 # ---------------------------------------------------------------- state
 
-def load_state() -> dict | None:
+def load_json(path: Path) -> dict | None:
     try:
-        return json.loads(STATE_FILE.read_text())
+        return json.loads(path.read_text())
     except Exception:
         return None
 
 
-def save_state(state: dict) -> None:
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1, ensure_ascii=False))
-    tmp.replace(STATE_FILE)
+def save_json(path: Path, value: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value, indent=1, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def state_file(device: str) -> Path:
+    return STATE_FILE if device == "iphone" else STATE_DIR / f"last-run-{device}.json"
+
+
+# ---------------------------------------------------------------- time left
+
+class Estimator:
+    """Seconds left = known per-test history, else this run's average for unit / UI, else a default."""
+
+    def __init__(self, catalog: Catalog, history: dict[str, float]):
+        self.catalog = catalog
+        self.history = history
+        self.run_totals = {"unit": [0.0, 0], "ui": [0.0, 0]}
+
+    def note(self, test: str, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        bucket = self.run_totals[self.catalog.kind(test)]
+        bucket[0] += seconds
+        bucket[1] += 1
+        self.history[test] = round(seconds, 2)
+
+    def _kind_average(self, kind: str) -> float:
+        total, count = self.run_totals[kind]
+        if count >= 3:
+            return total / count
+        past = [value for key, value in self.history.items() if self.catalog.kind(key) == kind]
+        if past:
+            return sum(past) / len(past)
+        return FALLBACK_SECONDS[kind]
+
+    def seconds_left(self, remaining: list[str], running: str | None, running_for: float) -> float:
+        averages = {kind: self._kind_average(kind) for kind in ("unit", "ui")}
+        total = 0.0
+        for test in remaining:
+            expected = self.history.get(test) or averages[self.catalog.kind(test)]
+            if test == running:
+                expected = max(0.0, expected - running_for)
+            total += expected
+        return total
 
 
 # ---------------------------------------------------------------- hang watch
@@ -234,7 +346,7 @@ def sample_hang(destination: str, test: str) -> Path | None:
         return None
     raw = subprocess.run(["sample", pid, "2", "-mayDie"], capture_output=True, text=True).stdout
     keep = [re.sub(r"^[\s+!:|]*", "", line) for line in raw.splitlines()
-            if re.search(r"MilehoundTests|Milehound\.debug|XCTWaiter|swift_task|await", line)]
+            if re.search(r"MilehoundTests|MilehoundUITests|Milehound\.debug|XCTWaiter|swift_task|await", line)]
     path = STATE_DIR / f"hang-{test.replace('/', '.')}.txt"
     path.write_text("\n".join(dict.fromkeys(keep)) or raw)
     return path
@@ -242,47 +354,96 @@ def sample_hang(destination: str, test: str) -> Path | None:
 
 # ---------------------------------------------------------------- run
 
-def run_tests(destination: str, selection: list[str], expected: list[str], state: dict, log) -> int:
+def run_tests(
+    destination: str,
+    only: list[str],
+    expected: list[str],
+    state: dict,
+    device: str,
+    catalog: Catalog,
+    estimator: Estimator,
+    result_bundle: str | None,
+    log,
+) -> int:
     total = len(expected)
     results = state["tests"]
+    path = state_file(device)
     for test in expected:
         results.setdefault(test, {"status": "pending"})
         if results[test]["status"] != "passed":
             results[test] = {"status": "pending"}
-    save_state(state)
+    save_json(path, state)
 
+    kinds = {catalog.kind(test) for test in expected} or {"unit"}
+    default_allowance, max_allowance, _ = ALLOWANCE["ui" if "ui" in kinds else "unit"]
     cmd = base_cmd("test-without-building", destination) + [
         "-parallel-testing-enabled", "NO",
         "-test-timeouts-enabled", "YES",
-        "-default-test-execution-time-allowance", str(PER_TEST_ALLOWANCE),
-        "-maximum-test-execution-time-allowance", str(MAX_TEST_ALLOWANCE),
-    ] + [f"-only-testing:{TARGET}/{item}" for item in selection]
+        "-default-test-execution-time-allowance", str(default_allowance),
+        "-maximum-test-execution-time-allowance", str(max_allowance),
+    ] + only
+    if result_bundle:
+        subprocess.run(["rm", "-rf", result_bundle])
+        cmd += ["-resultBundlePath", result_bundle]
 
     started = time.time()
-    done = passed = failed = 0
+    counts = {"done": 0, "passed": 0, "failed": 0, "skipped": 0}
+    finished: set[str] = set()
     current: list[str | None] = [None]
     last_move = [time.time()]
     warned: set[str] = set()
-    next_marker = [10]
+    piped = {"percent": PIPED_EVERY_PERCENT, "at": time.time()}
     stop = threading.Event()
 
     def line_text() -> str:
-        share = done / total if total else 1
+        done = counts["done"]
+        share = min(1.0, done / total) if total else 1.0
         filled = int(share * BAR_WIDTH)
         bar = "█" * filled + "░" * (BAR_WIDTH - filled)
+        remaining = [test for test in expected if test not in finished]
+        left = estimator.seconds_left(remaining, current[0], time.time() - last_move[0])
+        eta = f"  ~{clock(left)} kaldı" if remaining else ""
         now = f"  ▶ {current[0]}" if current[0] else ""
-        return f"[{bar}] {int(share * 100):3d}%  {done}/{total}  ✓{passed} ✗{failed}  {clock(time.time() - started)}{now}"
+        return (f"[{bar}] {int(share * 100):3d}%  {done}/{total}  "
+                f"✓{counts['passed']} ✗{counts['failed']} ↷{counts['skipped']}  "
+                f"{clock(time.time() - started)} geçti{eta}{now}")
+
+    def maybe_pipe_line(force: bool = False) -> None:
+        if IS_TTY:
+            return
+        percent = counts["done"] * 100 // total if total else 100
+        since = time.time() - piped["at"]
+        due = (percent >= piped["percent"] and since >= PIPED_MIN_GAP_SECONDS) or since >= PIPED_EVERY_SECONDS
+        if force or due:
+            say(line_text())
+            piped["at"] = time.time()
+            piped["percent"] = (percent // PIPED_EVERY_PERCENT + 1) * PIPED_EVERY_PERCENT
+
+    def finish(test: str, verb: str, seconds: float) -> None:
+        entry = results.setdefault(test, {})
+        entry["status"] = verb
+        entry["seconds"] = round(seconds, 2)
+        if test not in finished:
+            finished.add(test)
+            counts["done"] += 1
+        counts[verb] += 1
+        if verb == "passed":
+            estimator.note(test, seconds)
 
     def watchdog():
         while not stop.wait(1):
             live(line_text())
+            maybe_pipe_line()
             test = current[0]
-            if test and test not in warned and time.time() - last_move[0] > HANG_WARN_SECONDS:
+            if not test or test in warned:
+                continue
+            hang_after = ALLOWANCE[catalog.kind(test)][2]
+            if time.time() - last_move[0] > hang_after:
                 warned.add(test)
-                path = sample_hang(destination, test)
-                say(f"⚠ {test} {HANG_WARN_SECONDS} sn'dir ilerlemiyor (süre sınırı {PER_TEST_ALLOWANCE} sn)."
-                    + (f" Yığın örneği: {path}" if path else ""))
-                results.setdefault(test, {})["hangSample"] = str(path) if path else None
+                sample = sample_hang(destination, test)
+                say(f"⚠ {test} {hang_after} sn'dir ilerlemiyor (süre sınırı {default_allowance} sn)."
+                    + (f" Yığın örneği: {sample}" if sample else ""))
+                results.setdefault(test, {})["hangSample"] = str(sample) if sample else None
 
     watcher = threading.Thread(target=watchdog, daemon=True)
     watcher.start()
@@ -296,7 +457,8 @@ def run_tests(destination: str, selection: list[str], expected: list[str], state
             os.killpg(proc.pid, signal.SIGTERM)
         except Exception:
             pass
-        save_state(state)
+        save_json(path, state)
+        save_json(DURATIONS_FILE, estimator.history)
         say("\n■ Durduruldu. Kaldığı yerden sürdürmek için: python3 scripts/test_focus.py --resume")
         sys.exit(130)
 
@@ -313,14 +475,11 @@ def run_tests(destination: str, selection: list[str], expected: list[str], state
             if entry.get("status") in ("passed", "failed", "skipped"):
                 continue
             entry["timedOut" if timeout else "crashed"] = True
-            entry["status"] = "failed"
-            entry["seconds"] = round(time.time() - last_move[0], 1)
+            finish(test, "failed", time.time() - last_move[0])
             current[0] = None
             last_move[0] = time.time()
-            done += 1
-            failed += 1
             say(f"{'⏱' if timeout else '💥'} {test} ({'süre aşımı' if timeout else 'çöktü'})")
-            save_state(state)
+            save_json(path, state)
             continue
         error = ERROR_RE.search(line)
         if error:
@@ -341,41 +500,38 @@ def run_tests(destination: str, selection: list[str], expected: list[str], state
         test = f"{case.group(2)}/{case.group(3)}"
         verb = case.group(4)
         last_move[0] = time.time()
-        entry = results.setdefault(test, {})
         if verb == "started":
             current[0] = test
-            entry["status"] = "running"
-            save_state(state)
+            results.setdefault(test, {})["status"] = "running"
+            if test not in expected:
+                expected.append(test)
+                total = len(expected)
+            save_json(path, state)
             continue
-        entry["status"] = verb
-        entry["seconds"] = float(case.group(5) or 0)
         current[0] = None
-        done += 1
+        finish(test, verb, float(case.group(5) or 0))
+        entry = results[test]
         if verb == "failed":
-            failed += 1
             mark = "⏱" if entry.get("timedOut") else "✗"
             say(f"{mark} {test} ({entry['seconds']:.1f} sn)")
             for message in entry.get("messages", [])[:2]:
                 say(f"    {message[:200]}")
-        else:
-            passed += 1
-            if not IS_TTY and entry["seconds"] >= 5:
-                say(f"✓ {test} ({entry['seconds']:.1f} sn)")
-        save_state(state)
-        if not IS_TTY and total and done * 100 // total >= next_marker[0]:
-            say(line_text())
-            next_marker[0] = (done * 100 // total) // 10 * 10 + 10
+        elif verb == "passed" and not IS_TTY and entry["seconds"] >= 5:
+            say(f"✓ {test} ({entry['seconds']:.1f} sn)")
+        save_json(path, state)
+        maybe_pipe_line()
 
     proc.wait()
     stop.set()
     say(line_text())
     state["finishedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
     state["exitCode"] = proc.returncode
-    save_state(state)
+    save_json(path, state)
+    save_json(DURATIONS_FILE, estimator.history)
     return proc.returncode
 
 
-def summary(state: dict, expected: list[str]) -> int:
+def summary(state: dict, expected: list[str], label: str) -> int:
     results = state["tests"]
     rows = {key: results.get(key, {}) for key in expected}
     passed = [k for k, v in rows.items() if v.get("status") == "passed"]
@@ -385,10 +541,10 @@ def summary(state: dict, expected: list[str]) -> int:
     timed = [k for k in failed if rows[k].get("timedOut")]
     crashed = [k for k in failed if rows[k].get("crashed")]
     say("")
-    say("=== Özet ===")
+    say(f"=== Özet ({label}) ===")
     say(f"  Geçen        {len(passed)}")
     if skipped:
-        say(f"  Atlanan      {len(skipped)}  ({', '.join(skipped[:3])})")
+        say(f"  Atlanan      {len(skipped)}  ({', '.join(skipped[:3])}{' …' if len(skipped) > 3 else ''})")
     notes = ", ".join(x for x in [f"süre aşımı: {len(timed)}" if timed else "", f"çökme: {len(crashed)}" if crashed else ""] if x)
     say(f"  Başarısız    {len(failed)}" + (f"  ({notes})" if notes else ""))
     say(f"  Çalışmayan   {len(unfinished)}")
@@ -416,17 +572,25 @@ def summary(state: dict, expected: list[str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--suite", default="turn", help="turn (default) or all")
+    parser.add_argument("--suite", default="turn", help="turn (default), recap, or all")
+    parser.add_argument("--target", default="unit", choices=["unit", "ui", "all"],
+                        help="MilehoundTests, MilehoundUITests, or both")
     parser.add_argument("--only", action="append", default=[], help="Class or Class/testName; repeatable")
     parser.add_argument("--resume", action="store_true", help="run unfinished and failed tests of the last run")
     parser.add_argument("--failed", action="store_true", help="run only the failures of the last run")
     parser.add_argument("--no-build", action="store_true", help="skip build-for-testing")
+    parser.add_argument("--destination", help="xcodebuild -destination (default: DESTINATION or a booted iPhone)")
+    parser.add_argument("--pad-destination", default=os.environ.get("PAD_DESTINATION") or None,
+                        help="second pass on an iPad simulator")
+    parser.add_argument("--result-bundle", help="xcresult path for the iPhone pass (iPad adds -ipad)")
     args = parser.parse_args()
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     os.chdir(ROOT)
-    files = class_files()
-    previous = load_state()
+    kinds = ["unit", "ui"] if args.target == "all" else [args.target]
+    catalog = Catalog(["unit", "ui"])
+    previous = load_json(STATE_FILE)
+    whole_targets: list[str] | None = None
 
     if args.resume or args.failed:
         if not previous:
@@ -437,47 +601,68 @@ def main() -> int:
         if not selection:
             say("Tekrar çalışacak test yok: önceki çalışma tamamen geçmiş.")
             return 0
-        expected = selection
+        expected = list(selection)
         state = previous
         label = "hatalar" if args.failed else "sürdürme"
     else:
+        in_targets = [name for name in catalog.classes if catalog.kind_of[name] in kinds]
         if args.only:
             selection = args.only
         elif args.suite == "all":
-            selection = sorted(files)
+            selection = in_targets
+            whole_targets = [TARGETS[kind][0] for kind in kinds]
         elif args.suite in SUITES:
-            selection = [name for name in SUITES[args.suite] if name in files]
-            missing = [name for name in SUITES[args.suite] if name not in files]
+            selection = [name for name in SUITES[args.suite] if name in in_targets]
+            missing = [name for name in SUITES[args.suite]
+                       if name not in catalog.target_of or (name in catalog.kind_of and catalog.kind_of[name] not in kinds)]
             if missing:
-                say("ℹ Henüz olmayan sınıflar atlandı: " + ", ".join(missing))
+                say("ℹ Bu hedefte olmayan sınıflar atlandı: " + ", ".join(missing))
         else:
             say(f"Bilinmeyen paket: {args.suite}")
             return 2
         expected = []
-        state = {"suite": args.suite, "selection": selection, "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-                 "tests": {}}
+        state = {"suite": args.suite, "target": args.target, "selection": selection,
+                 "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "tests": {}}
         label = args.suite if not args.only else "seçili"
 
-    destination = pick_destination()
+    only = catalog.only_args(selection, whole_targets)
+    destination = pick_destination(args.destination)
+    devices = [("iphone", "iPhone", destination, args.result_bundle)]
+    if args.pad_destination:
+        pad_bundle = args.result_bundle.replace(".xcresult", "-ipad.xcresult") if args.result_bundle else None
+        devices.append(("ipad", "iPad", args.pad_destination, pad_bundle))
+    steps = (0 if args.no_build else 1) + 1 + len(devices)
+    step = [0]
+
+    def phase() -> str:
+        step[0] += 1
+        return f"{step[0]}/{steps}"
+
     say(f"▸ Simülatör: {destination}")
     prepare_simulator(destination)
+    estimator = Estimator(catalog, load_json(DURATIONS_FILE) or {})
+    status = 0
 
     with LOG_FILE.open("w", encoding="utf-8") as log:
-        if not args.no_build and not build(destination, log):
+        if not args.no_build and not build(destination, log, phase()):
             return 1
         if not expected:
-            live("  testler listeleniyor…")
-            expected = enumerate_tests(destination, selection) or []
+            say(f"▸ {phase()} Testler listeleniyor…")
+            expected = enumerate_tests(destination, only) or []
             if not expected:
-                classes = [item.split("/")[0] for item in selection]
-                plain = [c for c in classes if c in files]
-                expected = static_tests(plain, files) + [i for i in selection if "/" in i]
-            # Keep only tests that belong to the selection.
+                expected = [test for name in selection if "/" not in name for test in catalog.static_tests(name)]
+                expected += [item for item in selection if "/" in item]
             expected = [t for t in expected if any(t == s or t.startswith(s + "/") for s in selection)]
-        say(f"▸ Test ({label}): {len(expected)} test")
-        run_tests(destination, selection, expected, state, log)
-
-    return summary(state, expected)
+        else:
+            say(f"▸ {phase()} {len(expected)} test önceki çalışmadan alındı")
+        for device, title, dest, bundle in devices:
+            if device != "iphone":
+                prepare_simulator(dest)
+                state = {**state, "tests": {}}
+            say(f"▸ {phase()} {title} testleri ({label}): {len(expected)} test")
+            run_tests(dest, only, list(expected), state, device, catalog, estimator, bundle, log)
+            status = max(status, summary(state, expected, title))
+    return status
 
 
 if __name__ == "__main__":

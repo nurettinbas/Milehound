@@ -170,14 +170,15 @@ enum FuelCostCalculator {
     static func formatCost(
         _ amount: Double,
         currencyCode: String? = nil,
-        locale: Locale? = nil
+        locale: Locale? = nil,
+        maximumFractionDigits: Int = 0
     ) -> String {
         let code = currencyCode ?? resolvedCurrencyCode()
         let formatter = NumberFormatter()
         formatter.locale = locale ?? DateFormatters.currentLocale
         formatter.numberStyle = .currency
         formatter.currencyCode = code
-        formatter.maximumFractionDigits = 0
+        formatter.maximumFractionDigits = maximumFractionDigits
         if let symbol = FuelCurrency(rawValue: code)?.symbol {
             formatter.currencySymbol = "\(symbol) "
         }

@@ -290,4 +290,55 @@ enum VehicleCareNotificationScheduler {
     private static func overdueDeliveredKey(scheduleID: UUID, dueDayKey: String) -> String {
         "\(overdueDeliveredPrefix)\(scheduleID.uuidString).\(dueDayKey)"
     }
+
+    // MARK: - Low fuel
+
+    /// One reminder per full fill when the estimated tank drops below 15%. Runs only after a trip
+    /// is saved — never while recording — and needs a tank size plus a full fill.
+    @MainActor
+    static func evaluateLowFuel(for vehicleID: UUID) {
+        guard !TripRecordingService.sessionIsActive else { return }
+        guard !UITestSupport.isUnitTesting, !UITestSupport.isEnabled else { return }
+        Task { @MainActor in
+            guard let insight = await MilehoundQueryEngine.shared.fuelInsight(vehicleID: vehicleID),
+                  let level = insight.level,
+                  FuelTankLevelEstimator.isLow(level),
+                  !TripRecordingService.sessionIsActive
+            else { return }
+            let dedupe = lowFuelDeliveredKey(vehicleID: vehicleID, lastFullFill: level.lastFullFill)
+            guard !UserDefaults.standard.bool(forKey: dedupe) else { return }
+            UserDefaults.standard.set(true, forKey: dedupe)
+            deliverCatchUp(
+                identifier: "\(idPrefix)\(vehicleID.uuidString).lowFuel",
+                content: makeLowFuelContent(vehicleID: vehicleID, vehicleName: insight.vehicleName, level: level)
+            )
+        }
+    }
+
+    private static func makeLowFuelContent(vehicleID: UUID, vehicleName: String, level: FuelTankLevel) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = L10n.string("vehicles.fuel_status.notification.title")
+        if let range = level.rangeKm {
+            content.body = String(
+                format: L10n.string("vehicles.fuel_status.notification.body.range"),
+                vehicleName,
+                DateFormatters.formatDistance(range * 1_000)
+            )
+        } else {
+            content.body = String(format: L10n.string("vehicles.fuel_status.notification.body"), vehicleName)
+        }
+        content.sound = .default
+        content.interruptionLevel = .active
+        content.relevanceScore = 0.7
+        content.threadIdentifier = "milehound.care.\(vehicleID.uuidString)"
+        content.userInfo = [
+            actionUserInfoKey: openVehicleCareAction,
+            vehicleIDUserInfoKey: vehicleID.uuidString,
+        ]
+        return content
+    }
+
+    private static func lowFuelDeliveredKey(vehicleID: UUID, lastFullFill: Date) -> String {
+        "milehound.care.lowFuelDelivered.\(vehicleID.uuidString).\(Int(lastFullFill.timeIntervalSince1970))"
+    }
 }

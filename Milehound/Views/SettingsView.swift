@@ -298,6 +298,8 @@ struct SettingsView: View {
                     .onChange(of: settings.widgetShowRoutePreview) { _, _ in
                         TripStore.syncWidgetWeekDistance(in: modelContext)
                     }
+                IntelligenceSettingsRow(settings: settings)
+                    .glassRow(position: .middle)
                 LabeledContent(L10n.settingsAutoDelete) {
                     Picker(L10n.settingsAutoDelete, selection: $settings.autoDeleteDays) {
                         Text(L10n.settingsAutoDeleteNever).tag(0)

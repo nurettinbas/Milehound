@@ -24,6 +24,23 @@ case "$XCODEBUILD_ACTION" in
 esac
 
 mkdir -p build
+
+# Local runs show a live progress line (done/total, failures, time left, current test).
+# CI and RAW=1 keep the plain xcodebuild log below.
+if [[ "${CI:-}" != "true" && "${RAW:-0}" != "1" && "$XCODEBUILD_ACTION" == "test" ]]; then
+  TARGET_KIND="all"
+  if [[ "$ONLY_UI_TESTS" == "1" ]]; then
+    TARGET_KIND="ui"
+  elif [[ "$INCLUDE_UI_TESTS" == "0" ]]; then
+    TARGET_KIND="unit"
+  fi
+  PROGRESS_ARGS=(--suite all --target "$TARGET_KIND" --destination "$DESTINATION" --result-bundle "$RESULT_BUNDLE")
+  if [[ -n "$PAD_DESTINATION" ]]; then
+    PROGRESS_ARGS+=(--pad-destination "$PAD_DESTINATION")
+  fi
+  exec python3 "$ROOT/scripts/test_focus.py" "${PROGRESS_ARGS[@]}"
+fi
+
 rm -rf "$RESULT_BUNDLE"
 
 TEST_ARGS=()

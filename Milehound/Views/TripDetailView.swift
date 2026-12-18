@@ -169,6 +169,7 @@ struct TripDetailView: View {
         .onAppear {
             beginTripDetailSession()
         }
+        .tripOnscreenActivity(tripID: trip.id, title: MilehoundEntityMapping.tripTitle(trip))
         .onChange(of: trip.id) { oldID, newID in
             DevLog.shared.log(
                 .tripDetail,

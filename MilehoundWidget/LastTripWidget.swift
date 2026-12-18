@@ -109,7 +109,7 @@ struct LastTripWidgetView: View {
         if let id = entry.payload.lastTripID {
             return MilehoundDeepLink.trip(id)
         }
-        return MilehoundDeepLink.statsRecap
+        return MilehoundDeepLink.openApp
     }
 
     private var previewImage: UIImage? {

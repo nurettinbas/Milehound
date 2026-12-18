@@ -5,7 +5,7 @@ private enum YearListAnchor {
     static let badges = "year.badges.card"
 }
 
-private enum RecapSection: String, CaseIterable, Hashable, Identifiable {
+enum RecapSection: String, CaseIterable, Hashable, Identifiable {
     case awards
     case badges
     case routes
@@ -13,6 +13,11 @@ private enum RecapSection: String, CaseIterable, Hashable, Identifiable {
     case recap
 
     var id: String { rawValue }
+
+    /// The story leads the tab during the January window; the rest of the year it is not drawn.
+    static func order(storyHubVisible: Bool) -> [RecapSection] {
+        storyHubVisible ? [.recap, .awards, .badges, .routes, .forecast] : [.awards, .badges, .routes, .forecast]
+    }
 
     var title: String {
         switch self {
@@ -59,10 +64,17 @@ struct YearView: View {
     @State private var selectedAwardsYear = Calendar.current.component(.year, from: Date())
     @State private var yearAwardsRefreshTask: Task<Void, Never>?
     @State private var badgeScrollRequest = 0
-    @State private var recapSectionTracker = StickySectionTracker<RecapSection>(
-        order: RecapSection.allCases,
-        initial: .awards
-    )
+    @State private var storyHubVisible: Bool
+    @State private var recapSectionTracker: StickySectionTracker<RecapSection>
+
+    /// Decided before the first frame: a hub inserted above the anchored awards card would sit off-screen.
+    init() {
+        let visible = RecapStoryWindowPolicy.isHubVisible {
+            YearRecapCache.load(year: RecapYearPolicy.displayYear())?.hasData == true
+        }
+        _storyHubVisible = State(initialValue: visible)
+        _recapSectionTracker = State(initialValue: StickySectionTracker(order: RecapSection.order(storyHubVisible: visible)))
+    }
 
     var body: some View {
         Group {
@@ -94,6 +106,9 @@ struct YearView: View {
             .onChange(of: tabSelection.pendingStatsAnchor) { _, _ in
                 consumeYearDeepLink()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                Task { @MainActor in handleDayChange() }
+            }
             .onPreferenceChange(AchievementCardGlobalFrameKey.self) { frame in
                 badgesCardFrame = frame
                 expandModel.badgesAnchor = frame
@@ -111,7 +126,7 @@ struct YearView: View {
             }
             .fullScreenCover(item: $recapStorySession) { session in
                 YearRecapStoryView(snapshot: session.snapshot, startPage: session.startPage) {
-                    markRecapSeen()
+                    RecapNotificationScheduler.noteRecapConsumed(year: session.snapshot.year)
                     recapStorySession = nil
                 }
                 .onAppear { RecapStoryOrientation.refreshIfLocked() }
@@ -152,6 +167,11 @@ struct YearView: View {
         if pairsWideCards {
             ScrollView {
                 MilehoundHingeCardStack {
+                    if storyHubVisible {
+                        wideRecapCard(.recap) {
+                            recapCard
+                        }
+                    }
                     wideRecapCard(.awards) {
                         yearAwardsCard
                             .glassCard(
@@ -177,9 +197,6 @@ struct YearView: View {
                         forecastCard
                             .glassCard(cornerRadius: StatsCardTokens.radius, contentInset: 0)
                     }
-                    wideRecapCard(.recap) {
-                        recapCard
-                    }
                 }
                 .padding(16)
             }
@@ -189,6 +206,9 @@ struct YearView: View {
                     if layout.packsPortraitRecapHalves {
                         portraitRecapHubGrid
                     } else {
+                        if storyHubVisible {
+                            recapStorySection
+                        }
                         recapPinnedSection(.awards, title: RecapSection.awards.title) {
                             yearAwardsCard
                         }
@@ -206,9 +226,6 @@ struct YearView: View {
                         ) {
                             forecastCard
                         }
-                    }
-                    recapPinnedSection(.recap, title: RecapSection.recap.title, applyCard: false) {
-                        recapCard
                     }
                 }
                 .scrollTargetLayout()
@@ -287,11 +304,21 @@ struct YearView: View {
             .accessibilityIdentifier("recap.section.\(section.rawValue)")
     }
 
+    private var recapStorySection: some View {
+        recapPinnedSection(.recap, title: RecapSection.recap.title, applyCard: false) {
+            recapCard
+        }
+    }
+
     /// Equal columns that pack from the top. A short Badges card must not leave
-    /// a hole above This month’s forecast.
+    /// a hole above This month’s forecast. In the January window the story leads the
+    /// leading column; full width would push the hubs below the upright Duo fold.
     private var portraitRecapHubGrid: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 12) {
+                if storyHubVisible {
+                    recapStorySection
+                }
                 recapPinnedSection(.awards, title: RecapSection.awards.title) {
                     yearAwardsCard
                 }
@@ -481,9 +508,10 @@ struct YearView: View {
         if recapLoader == nil {
             recapLoader = YearRecapSnapshotLoader(modelContainer: modelContext.container)
         }
-        if recapSnapshot == nil {
+        if recapSnapshot == nil, RecapStoryWindowPolicy.buildsSnapshot(pendingPlay: false) {
             recapSnapshot = YearRecapCache.load(year: RecapYearPolicy.displayYear())
         }
+        refreshStoryHubVisibility()
         refreshEarliestTripStart()
         schedulePremiumRefresh()
         scheduleYearAwardsRefresh(delayMilliseconds: 0)
@@ -509,17 +537,20 @@ struct YearView: View {
             selectedVehicleID: nil,
             now: Date()
         )
-        Task {
-            let builtRecap = await recapActor.snapshot(year: year, storeVersion: version)
-            await MainActor.run {
-                recapSnapshot = builtRecap
-                if pendingRecapPlay {
-                    pendingRecapPlay = false
-                    if RecapYearPolicy.shouldPresent(builtRecap) {
-                        recapStorySession = RecapStorySession(snapshot: builtRecap)
+        if RecapStoryWindowPolicy.buildsSnapshot(pendingPlay: pendingRecapPlay) {
+            Task {
+                let builtRecap = await recapActor.snapshot(year: year, storeVersion: version)
+                await MainActor.run {
+                    recapSnapshot = builtRecap
+                    applyStoryHubVisibility(RecapStoryWindowPolicy.isHubVisible { builtRecap.hasData })
+                    if pendingRecapPlay {
+                        pendingRecapPlay = false
+                        if RecapYearPolicy.shouldPresent(builtRecap) {
+                            recapStorySession = RecapStorySession(snapshot: builtRecap)
+                        }
+                    } else {
+                        maybePresentRecapPromo()
                     }
-                } else {
-                    maybePresentRecapPromo()
                 }
             }
         }
@@ -560,6 +591,34 @@ struct YearView: View {
             await MainActor.run {
                 yearAwards = built
             }
+        }
+    }
+
+    private func refreshStoryHubVisibility() {
+        let year = RecapYearPolicy.displayYear()
+        applyStoryHubVisibility(RecapStoryWindowPolicy.isHubVisible {
+            recapSnapshot.map { $0.year == year && $0.hasData }
+                ?? RecapYearPolicy.yearHasData(year, in: modelContext)
+        })
+    }
+
+    /// A hub that appears while the list rests on its first card scrolls into view;
+    /// a reader further down keeps their place.
+    private func applyStoryHubVisibility(_ visible: Bool) {
+        guard visible != storyHubVisible else { return }
+        let order = RecapSection.order(storyHubVisible: visible)
+        let wasAtTop = recapSectionTracker.visibleSection == recapSectionTracker.order.first
+        storyHubVisible = visible
+        recapSectionTracker.updateOrder(order)
+        if visible, wasAtTop {
+            recapSectionTracker.applyScrollPosition(.recap)
+        }
+    }
+
+    private func handleDayChange() {
+        refreshStoryHubVisibility()
+        if recapSnapshot == nil {
+            schedulePremiumRefresh()
         }
     }
 
@@ -703,11 +762,6 @@ struct YearView: View {
     private func openRecapStory(at page: RecapStoryPage? = nil) {
         guard let recapSnapshot, recapSnapshot.hasData else { return }
         recapStorySession = RecapStorySession(snapshot: recapSnapshot, startPage: page)
-    }
-
-    private func markRecapSeen() {
-        let year = RecapYearPolicy.displayYear()
-        RecapNotificationScheduler.noteRecapConsumed(year: year)
     }
 
     private func dismissRecapPromo(year: Int) {

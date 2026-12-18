@@ -405,21 +405,48 @@ enum MilehoundSchemaV25: VersionedSchema {
     }
 }
 
+/// Adds optional `VehicleExpense.fuelVolume`, `VehicleExpense.isFullTank`, and
+/// `VehicleProfile.fuelTankCapacityLitres`. Existing rows open with `nil`; amounts, dates,
+/// installments, receipts, and odometer anchors are untouched. Nothing is renamed or backfilled.
+enum MilehoundSchemaV26: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(26, 0, 0) }
+
+    static var models: [any PersistentModel.Type] {
+        [
+            Trip.self,
+            TripPoint.self,
+            SavedPlace.self,
+            TripStop.self,
+            UserCategory.self,
+            MatchedRoutePoint.self,
+            VehicleProfile.self,
+            TripDailyRollup.self,
+            VehicleSchedule.self,
+            VehicleExpense.self,
+            TravelJournal.self,
+            FrequentRouteAggregate.self,
+            AchievementProgress.self,
+            VisitedLocality.self,
+            VehicleFuelCalibration.self,
+        ]
+    }
+}
+
 /// Schema history used by in-memory migration tests.
 /// Do not pass `MilehoundMigrationPlan` to a runtime disk `ModelContainer` — SwiftData aborts with
 /// "Duplicate version checksums detected" when multiple enums reference the same live `@Model` types.
-/// Tip schema must be a single live-model enum (V25); V11–V24 stay for older in-memory test containers.
+/// Tip schema must be a single live-model enum (V26); V11–V25 stay for older in-memory test containers.
 enum MilehoundMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [MilehoundSchemaV5.self, MilehoundSchemaV25.self]
+        [MilehoundSchemaV5.self, MilehoundSchemaV26.self]
     }
 
     static var stages: [MigrationStage] {
-        [migrateV5toV25]
+        [migrateV5toV26]
     }
 
-    static let migrateV5toV25 = MigrationStage.lightweight(
+    static let migrateV5toV26 = MigrationStage.lightweight(
         fromVersion: MilehoundSchemaV5.self,
-        toVersion: MilehoundSchemaV25.self
+        toVersion: MilehoundSchemaV26.self
     )
 }

@@ -97,6 +97,8 @@ public extension RecordingControlBridge.Keys {
 }
 
 public extension MilehoundDeepLink {
+    /// Opens the app on its current tab, with no route.
+    static let openApp = URL(string: "milehound://open")!
     static let statsGoal = URL(string: "milehound://stats/goal")!
     static let statsForecast = URL(string: "milehound://stats/forecast")!
     static let statsRecap = URL(string: "milehound://stats/recap")!

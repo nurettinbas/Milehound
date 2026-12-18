@@ -86,6 +86,9 @@ struct VehicleExpenseEditorDraft: Equatable {
     var occurredAt: Date
     var note: String
     var installmentCount: Int
+    /// Fuel only: litres typed or read from the pump receipt. Empty = unknown.
+    var fuelVolumeText: String = ""
+    var isFullTank: Bool = false
     /// Receipt shown in the form. May be a fresh file that is not saved to any expense yet.
     private(set) var receiptFileName: String?
     /// Receipt the expense had when the form opened.
@@ -106,6 +109,8 @@ struct VehicleExpenseEditorDraft: Equatable {
         note = expense.note ?? ""
         receiptFileName = expense.receiptFileName
         originalReceiptFileName = expense.receiptFileName
+        fuelVolumeText = expense.fuelVolume.map(Self.volumeText) ?? ""
+        isFullTank = expense.isFullTank ?? false
         if expense.isInstallment {
             let plan = siblings.isEmpty ? [expense] : siblings
             let total = expense.installmentTotalAmount ?? plan.reduce(0) { $0 + $1.amount }
@@ -131,6 +136,24 @@ struct VehicleExpenseEditorDraft: Equatable {
     }
 
     var isInstallmentPlan: Bool { installmentCount > 1 }
+
+    /// Litres for a one-shot fuel expense; nil for other categories, installments, or bad input.
+    var fuelVolume: Double? {
+        guard category == .fuel, !isInstallmentPlan else { return nil }
+        guard let value = ReceiptFuelFieldsParser.decimal(fuelVolumeText),
+              ReceiptFuelFieldsParser.plausibleLitres.contains(value) else { return nil }
+        return value
+    }
+
+    static func volumeText(_ litres: Double) -> String {
+        litres.formatted(.number.precision(.fractionLength(0...2)).grouping(.never).locale(DateFormatters.currentLocale))
+    }
+
+    /// Confirmed pump receipt: litres fill the field only when the user has not typed one.
+    mutating func applyScannedFuel(_ fields: ReceiptFuelFields) {
+        guard category == .fuel, let litres = fields.litres, fuelVolumeText.isEmpty else { return }
+        fuelVolumeText = Self.volumeText(litres)
+    }
 
     // MARK: - Receipt
 
@@ -167,7 +190,7 @@ struct VehicleExpenseEditorDraft: Equatable {
     @MainActor
     func apply(to expense: VehicleExpense, in context: ModelContext) throws {
         guard let amount else { throw VehicleCareError.invalidAmount }
-        _ = try VehicleExpenseInstallmentService.replace(
+        let saved = try VehicleExpenseInstallmentService.replace(
             existing: expense,
             category: category,
             totalAmount: amount.rounded(),
@@ -177,12 +200,13 @@ struct VehicleExpenseEditorDraft: Equatable {
             receiptFileName: receiptFileName,
             in: context
         )
+        try applyFuelFields(to: saved, in: context)
     }
 
     @MainActor
     func insert(for vehicle: VehicleProfile, in context: ModelContext) throws -> VehicleExpense {
         guard let amount else { throw VehicleCareError.invalidAmount }
-        return try VehicleExpenseInstallmentService.insert(
+        let saved = try VehicleExpenseInstallmentService.insert(
             category: category,
             totalAmount: amount.rounded(),
             startDate: occurredAt,
@@ -193,6 +217,22 @@ struct VehicleExpenseEditorDraft: Equatable {
             vehicle: vehicle,
             in: context
         )
+        try applyFuelFields(to: saved, in: context)
+        return saved
+    }
+
+    /// Writes litres and the full-tank flag, then re-learns the vehicle's fuel calibration off the main actor.
+    @MainActor
+    private func applyFuelFields(to expense: VehicleExpense, in context: ModelContext) throws {
+        let volume = fuelVolume
+        let full: Bool? = volume == nil ? nil : isFullTank
+        guard expense.fuelVolume != volume || expense.isFullTank != full else { return }
+        expense.fuelVolume = volume
+        expense.isFullTank = full
+        try context.save()
+        if let vehicleID = expense.vehicle?.id {
+            TripFuelRecomputeScheduler.shared.schedule(vehicleID: vehicleID)
+        }
     }
 }
 

@@ -18,6 +18,8 @@ struct VehicleEditorDraft: Equatable {
     var wantsDefault: Bool
     /// Digits only. Empty clears the reading.
     var odometerKmText: String
+    /// Litres, fuel vehicles only. Empty clears it.
+    var tankCapacityText: String
     var photoEdit: VehiclePhotoEdit
     /// Existing on-disk photo when the editor opened (for preview / replace / remove).
     var existingPhotoFileName: String?
@@ -30,6 +32,7 @@ struct VehicleEditorDraft: Equatable {
         iconName = vehicle.iconName
         wantsDefault = vehicle.isDefault
         odometerKmText = vehicle.currentOdometerKm.map(String.init) ?? ""
+        tankCapacityText = vehicle.fuelTankCapacityLitres.map(VehicleExpenseEditorDraft.volumeText) ?? ""
         photoEdit = .unchanged
         existingPhotoFileName = vehicle.photoFileName
     }
@@ -41,6 +44,16 @@ struct VehicleEditorDraft: Equatable {
     var odometerInputIsValid: Bool {
         let trimmed = odometerKmText.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty || VehicleOdometerService.parseReading(trimmed) != nil
+    }
+
+    static let tankCapacityRange = 5.0...300.0
+
+    /// Nil when empty, invalid, or the vehicle is electric.
+    var tankCapacityLitres: Double? {
+        guard fuelType != .electric,
+              let value = ReceiptFuelFieldsParser.decimal(tankCapacityText),
+              Self.tankCapacityRange.contains(value) else { return nil }
+        return value
     }
 
     var hasDisplayPhoto: Bool {
@@ -63,6 +76,7 @@ struct VehicleEditorDraft: Equatable {
         vehicle.fuelType = fuelType
         vehicle.consumption = consumption
         vehicle.chargePricePerKWh = chargePricePerKWh
+        vehicle.fuelTankCapacityLitres = tankCapacityLitres
         vehicle.iconName = VehicleIconOption.default.rawValue
         try applyOdometer(to: vehicle, in: context)
 

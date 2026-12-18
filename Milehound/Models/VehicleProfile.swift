@@ -27,6 +27,8 @@ final class VehicleProfile {
     var odometerAnchorAt: Date?
     /// Metres driven on trips that started on or after `odometerAnchorAt`.
     var odometerTripMetersSinceAnchor: Double?
+    /// Usable tank size in litres (kWh for electric). Nil until the user enters it; range stays hidden.
+    var fuelTankCapacityLitres: Double?
 
     @Relationship(deleteRule: .nullify, inverse: \Trip.vehicle)
     var trips: [Trip]

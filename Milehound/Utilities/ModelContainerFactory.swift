@@ -6,7 +6,7 @@ enum ModelContainerFactory {
     private static let schemaVersionKey = "milehound.swiftdata.schemaVersion"
     private static let recoveryNoticeKey = "store.recovery.notice.shown"
     private static let minimumBackupBytesForNotice: Int64 = 8_192
-    static let currentSchemaVersion = 25
+    static let currentSchemaVersion = 26
 
     static var storeURL: URL {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -80,6 +80,9 @@ enum ModelContainerFactory {
             markSchemaCurrent()
             applyFileProtectionIfNeeded(at: storeURL)
             notifyRecoveryIfNeeded(backupBytes: result.backupBytes)
+            Task { @MainActor in
+                await EntitySpotlightIndexer.shared.clearAll()
+            }
             return result.container
         case .failure:
             break

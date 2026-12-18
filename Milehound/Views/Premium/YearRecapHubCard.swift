@@ -34,6 +34,7 @@ struct YearRecapHubCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stats.premium.recap")
         .task(id: routePrewarmID, priority: .utility) {
             await prewarmRouteSnapshot()

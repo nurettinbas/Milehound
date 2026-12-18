@@ -19,6 +19,10 @@ final class VehicleExpense {
     var installmentTotalAmount: Double?
     /// File in `ExpenseReceiptStore`. Every slice of one installment plan shares the same name.
     var receiptFileName: String?
+    /// Litres (or kWh) bought on a fuel expense. Nil on every row written before SchemaV26.
+    var fuelVolume: Double?
+    /// True when the tank was filled to the brim. Two full fills bound one measured interval.
+    var isFullTank: Bool?
 
     var vehicle: VehicleProfile?
 
@@ -37,7 +41,9 @@ final class VehicleExpense {
         installmentIndex: Int? = nil,
         installmentCount: Int? = nil,
         installmentTotalAmount: Double? = nil,
-        receiptFileName: String? = nil
+        receiptFileName: String? = nil,
+        fuelVolume: Double? = nil,
+        isFullTank: Bool? = nil
     ) {
         self.id = id
         self.categoryRaw = category.rawValue
@@ -54,6 +60,8 @@ final class VehicleExpense {
         self.installmentCount = installmentCount
         self.installmentTotalAmount = installmentTotalAmount
         self.receiptFileName = receiptFileName
+        self.fuelVolume = fuelVolume
+        self.isFullTank = isFullTank
     }
 
     var category: VehicleExpenseCategory {
