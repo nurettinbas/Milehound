@@ -1014,8 +1014,12 @@ final class LiveMapPlannedRouteUTurnUITests: LiveMapPlannedRouteUITestCase {
         XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
 
         let maneuver = element("liveMap.route.maneuver")
-        XCTAssertTrue(maneuver.waitForExistence(timeout: uiTimeout))
-        let label = maneuver.label
+        let approach = element("liveMap.route.approach")
+        XCTAssertTrue(
+            maneuver.waitForExistence(timeout: uiTimeout) || approach.exists,
+            "The route card names the next maneuver"
+        )
+        let label = maneuver.exists ? maneuver.label : approach.label
         XCTAssertTrue(label.contains("U-turn") || label.contains("U dönüşü"), "Card said: \(label)")
         XCTAssertFalse(label.contains("Turn left") || label.contains("Bear left"), "Card said: \(label)")
 

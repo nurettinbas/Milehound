@@ -88,11 +88,21 @@ final class LocationService: NSObject {
     private func startIfNeeded() {
         guard !isUpdating else {
             applyBackgroundConfiguration()
+            publishSeedLocationIfNeeded()
             return
         }
         applyBackgroundConfiguration()
         isUpdating = true
         manager.startUpdatingLocation()
+        publishSeedLocationIfNeeded()
+    }
+
+    /// Planned-route UI tests stay on the Istanbul seed, even when the simulator reports another GPS fix.
+    private func publishSeedLocationIfNeeded() {
+        guard UITestSupport.seedsPlannedRoute else { return }
+        let location = UITestSupport.plannedRouteSeedLocation
+        lastLocation = location
+        onLocationUpdate?(location)
     }
 
     private func applyBackgroundConfiguration() {
@@ -149,6 +159,10 @@ extension LocationService: CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        if UITestSupport.seedsPlannedRoute {
+            publishSeedLocationIfNeeded()
+            return
+        }
         var accepted = 0
         var lastAccepted: CLLocation?
         for location in locations {

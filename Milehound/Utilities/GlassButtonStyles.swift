@@ -74,7 +74,7 @@ private struct MilehoundTapRipple<S: Shape>: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background {
-            if !reduceMotion {
+            if !reduceMotion && !UITestSupport.isEnabled {
                 TimelineView(.animation) { context in
                     let t = context.date.timeIntervalSinceReferenceDate
                         .truncatingRemainder(dividingBy: Self.period) / Self.travel

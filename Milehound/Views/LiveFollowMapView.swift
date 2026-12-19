@@ -1412,6 +1412,7 @@ struct LiveFollowRouteCard: View {
     /// Countdown and arrow keep moving between fixes only when nothing asks for stillness.
     private var animatesApproach: Bool {
         !reduceMotion && !forcesSolidPlate && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && !UITestSupport.isEnabled
     }
 
     /// Taller than the old bottom card: padding and type both grow by this much.

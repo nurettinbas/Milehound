@@ -116,7 +116,8 @@ struct UITestDrivingRouteProvider: DrivingRouteProviding {
         )
     }
 
-    /// North 200 m, left across a 20 m median gap, left again, then on to the destination.
+    /// North 800 m, left across a 20 m median gap, left again, then on to the destination.
+    /// 800 m keeps the stationary car in cruise: prepare starts at 500 m, and the approach plate at 400 m.
     private static func uTurnRoute(from origin: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D) -> DrivingRoute {
         func offset(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
             CLLocationCoordinate2D(
@@ -125,9 +126,9 @@ struct UITestDrivingRouteProvider: DrivingRouteProviding {
             )
         }
         let lines = [
-            [origin, offset(0, 100), offset(0, 200)],
-            [offset(0, 200), offset(-20, 200)],
-            [offset(-20, 200), offset(-20, 100), offset(-20, 0), destination],
+            [origin, offset(0, 400), offset(0, 800)],
+            [offset(0, 800), offset(-20, 800)],
+            [offset(-20, 800), offset(-20, 400), offset(-20, 0), destination],
         ]
         let instructions = ["Turn left", "Bear left", "Arrive at the destination"]
         var steps = [RouteStep(instruction: "", distanceMeters: 0, at: origin)]

@@ -250,6 +250,7 @@ struct ManeuverGlyph: View {
 
     private var effectiveMotion: ManeuverGlyphMotion {
         if reduceMotion || forcesSolidPlate || scenePhase == .background { return .still }
+        if UITestSupport.isEnabled { return .still }
         if ProcessInfo.processInfo.isLowPowerModeEnabled, case .loop = motion { return .still }
         return motion
     }

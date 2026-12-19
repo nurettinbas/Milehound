@@ -105,6 +105,19 @@ enum UITestSupport {
     static let plannedRouteSeedPlaceID = UUID(uuidString: "aaaaaaaa-0000-4000-8000-0000000000d5")!
     static let plannedRouteSeedOrigin = CLLocationCoordinate2D(latitude: 41.0082, longitude: 28.9784)
 
+    /// Stationary Istanbul fix for planned-route UI tests, so the fake route is not built from the simulator GPS.
+    static var plannedRouteSeedLocation: CLLocation {
+        CLLocation(
+            coordinate: plannedRouteSeedOrigin,
+            altitude: 0,
+            horizontalAccuracy: 5,
+            verticalAccuracy: 5,
+            course: 0,
+            speed: 0,
+            timestamp: Date()
+        )
+    }
+
     /// Closed landscape cover on a phone simulator. The journal detail uses the corner card.
     static var forcesClosedCoverLandscape: Bool {
         #if DEBUG
