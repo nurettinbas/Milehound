@@ -100,6 +100,9 @@ enum RecapShareRenderer {
         let renderer = ImageRenderer(content: card)
         renderer.proposedSize = ProposedViewSize(width: layout.width, height: layout.height)
         renderer.scale = pixelSize.width / layout.width
+        // The story card is fully painted. An opaque raster skips the unused alpha
+        // channel that ImageIO otherwise warns about and that doubles decode memory.
+        renderer.isOpaque = true
         return renderer.uiImage ?? UIImage()
     }
 }

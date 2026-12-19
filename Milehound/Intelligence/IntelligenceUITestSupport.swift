@@ -24,7 +24,15 @@ enum IntelligenceUITestSupport {
     /// The simulator never reports the hinge, so it reads as half open unless this is passed.
     static var forcesHingeFullyOpen: Bool { has("-UITesting.hingeFullyOpen") }
 
+    /// Unit tests set this so Ask chrome does not follow the host's Apple Intelligence.
+    /// GitHub simulators report the model unavailable; a local Mac often reports it ready.
+    /// Release builds ignore the value.
+    static var unitTestForcedStatus: IntelligenceStatus?
+
     static var forcedStatus: IntelligenceStatus? {
+        #if DEBUG
+        if let unitTestForcedStatus { return unitTestForcedStatus }
+        #endif
         if forcesUnavailable { return .deviceNotEligible }
         if usesFakeRunner { return .available }
         return nil

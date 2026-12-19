@@ -8,6 +8,20 @@ import XCTest
 @MainActor
 final class VehicleCareDetailSplitSnapshotTests: XCTestCase {
     func testVehicleDetailPadColumns() throws {
+        // Ask sits on the Expenses header only while the on-device model can run.
+        // References include that button. CI simulators report Apple Intelligence
+        // unavailable, which drops Ask and shifts the expenses card.
+        let previousStatus = IntelligenceUITestSupport.unitTestForcedStatus
+        let previousSuggestions = AppSettings.shared.intelligenceSuggestionsEnabled
+        IntelligenceUITestSupport.unitTestForcedStatus = .available
+        AppSettings.shared.intelligenceSuggestionsEnabled = true
+        IntelligenceGate.shared.refresh()
+        defer {
+            IntelligenceUITestSupport.unitTestForcedStatus = previousStatus
+            AppSettings.shared.intelligenceSuggestionsEnabled = previousSuggestions
+            IntelligenceGate.shared.refresh()
+        }
+
         let container = try ModelContainerFactory.makeInMemory()
         let vehicleID = UUID(uuidString: "00000000-0000-4000-8000-0000000000aa")!
         let vehicle = VehicleProfile(
