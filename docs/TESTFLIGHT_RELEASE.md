@@ -130,7 +130,7 @@ Optional smoke:
 - [ ] **Tips** — create the consumables `com.milehound.app.tip.small`, `.medium`, and `.large` (names and prices as in `Milehound/MilehoundTips.storekit`). Add a review screenshot of the Support sheet to each and submit them with this version
 - [ ] **Small Business Program** — enroll (later) for 15% instead of 30% commission
 - [ ] **Marketing URL** — `https://github.com/nurettinbas/Milehound#support-the-developer` (the README section, not the in-app Privacy or Support pages)
-- [ ] **Store text** — description, screenshots, creative assets, and What’s New do not mention the IBAN or bank transfer
+- [ ] **Store text** — description, screenshots, creative assets, What’s New, and the README Support section mention only Apple In-App Purchase tips. No bank transfer or other payment path.
 - [ ] **Age rating** — answer the current App Store Connect questionnaire
 - [ ] **Screenshots** — iPhone set plus 13-inch iPad (the app supports iPad; widgets are iPhone and iPad)
 - [ ] **Privacy** — label is Data Not Collected, matching both `PrivacyInfo.xcprivacy` files (app and widget, UserDefaults reasons `CA92.1` and `1C8F.1`)
