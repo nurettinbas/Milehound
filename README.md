@@ -222,6 +222,8 @@ docs/                 # Battery, design system, Stats, TestFlight, privacy, supp
 - [Travel journal](docs/TRAVEL_JOURNAL_PLAN.md)
 - [Privacy policy](docs/PRIVACY.md)
 - [Gizlilik Politikası ve KVKK Aydınlatma Metni](docs/PRIVACY_TR.md)
+- [Privacy policy for the next App Store version](docs/PRIVACY_NEXT.md) — copy over the live policy before submitting Ask, fill-ups, and Apple Intelligence
+- [Sonraki sürüm gizlilik metni](docs/PRIVACY_TR_NEXT.md)
 - [Acknowledgements](docs/ACKNOWLEDGEMENTS.md)
 - [Support](docs/SUPPORT.md) — contact and Report a problem
 

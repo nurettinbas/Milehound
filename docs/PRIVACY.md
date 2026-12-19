@@ -14,12 +14,6 @@ This page is the public privacy policy for the App Store listing and the in-app 
 
 **Read Amount** on a receipt uses Apple’s on-device text recognition (Vision). The photo and the recognized text are processed on your iPhone. They are not sent to Milehound, to an AI service, or to any server. The app shows what it read and fills the amount only after you confirm it.
 
-Reading litres from a receipt QR code or text, and reading the odometer or the pump display from a photo, use the same on-device Vision. Nothing fills in until you pick a value.
-
-**Apple Intelligence (optional).** On iPhones that support Apple Intelligence, with **Settings → Apple Intelligence Suggestions** on, Milehound uses Apple’s on-device language model (Foundation Models) to read typed questions in the Ask panel, suggest a trip or expense category, suggest a trip note, and write a short sentence on Stats and the year recap. The model runs on your iPhone. Milehound sends it only facts already on screen (totals, distances, locality names, your own category names) — never GPS points, street addresses, privacy-zone places, receipt photos, or notes. Every number in its reply must match those facts or the reply is dropped. Nothing is saved until you tap it. It never runs while a trip is recording, while the app is in the background, or while App Lock hides the app. Milehound does not use Private Cloud Compute or any other server model. Turning the switch off stops it.
-
-**Siri, Shortcuts, Spotlight, and Visual Intelligence.** When you ask Siri or run a Shortcut, Milehound computes the answer on the iPhone and hands the sentence to the system to show or speak. These intents require the device to be unlocked and return no data while App Lock guards the app. Vehicles, saved places, and up to 24 months of trips are indexed in Spotlight on the device; trips and places are removed from the index while App Lock is on. Visual Intelligence compares the camera frame with your vehicle photos on the device and offers matching vehicles; nothing is stored. Apple processes Siri requests under [Apple’s privacy policy](https://www.apple.com/legal/privacy/); Milehound receives none of it.
-
 Location is used for recording drives (app functionality). It is not sent to Milehound unless you explicitly mail a diagnostic report, and that report does **not** include coordinates, addresses, place names, vehicle names, photos, or your notes.
 
 ## Maps and directions (Apple MapKit)
