@@ -336,13 +336,26 @@ final class TripTitleUITests: MilehoundUITestCase {
         }
     }
 
+    /// A tap that lands while the panel is still coasting from `revealHittable`'s swipe only
+    /// stops the scroll, as on a device, and the field never takes the keyboard. Tap again
+    /// until it does.
+    private func focus(_ field: XCUIElement) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            field.tap()
+            let wait = XCTNSPredicateExpectation(predicate: focused, object: field)
+            if XCTWaiter().wait(for: [wait], timeout: 2) == .completed { return }
+        }
+        XCTFail("The title field never took the keyboard")
+    }
+
     private func editTitle(_ text: String?) {
         XCTAssertTrue(firstRow.waitForExistence(timeout: uiTimeout))
         firstRow.tap()
         let field = app.textFields["trip.title.field"]
         XCTAssertTrue(field.waitForExistence(timeout: uiTimeout), "The edit panel has a title field")
         revealHittable(field)
-        field.tap()
+        focus(field)
         let current = (field.value as? String) ?? ""
         if current != field.placeholderValue, !current.isEmpty {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))

@@ -109,6 +109,10 @@ enum GlassTokens {
     static let toolbarSharedClusterSpacing: CGFloat = 8
     /// Width of a glyph inside a shared platter. Height stays `toolbarControlCircleSide`.
     static let toolbarClusterGlyphWidth: CGFloat = 32
+    /// Slot of one glyph inside `GlassToolbarPill`: 44pt tall, a bit narrower than a circle
+    /// so three actions stay a short capsule (3 × 40 + 2 × 6 = 132pt).
+    static let toolbarPillGlyphWidth: CGFloat = 40
+    static let toolbarPillHorizontalInset: CGFloat = 6
 
     /// Wide-layout tokens. Phone portrait does not read these.
     static let railWidthFraction: CGFloat = 0.36

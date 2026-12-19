@@ -198,10 +198,6 @@ struct PairingVehicleEditorForm: View {
         }
         .dismissKeyboardOnTap(focus: focusedField)
         .dismissKeyboardOnScroll()
-        .displayReadingFlow(.odometer, isPresented: $isOdometerReaderPresented) { result in
-            guard case .odometer(let km) = result else { return }
-            updateDraft { $0.odometerKmText = String(km) }
-        }
         .onAppear {
             // Sheet dismiss / List reappearance must NOT wipe in-progress photo edits.
             if draft == nil {
@@ -222,11 +218,16 @@ struct PairingVehicleEditorForm: View {
         }
         .onChange(of: isSaving) { _, _ in syncSaveDisabled() }
         .onChange(of: isProcessingPhoto) { _, _ in syncSaveDisabled() }
+        // In `.embeddedInList` these modifiers sit on a Section, so SwiftUI copies them onto
+        // every row and each copy fires. Rows can also unload off-screen, so the handlers stay
+        // here and are made run-once instead: `saveVehicle` sets `isSaving` before it awaits,
+        // and the first framing copy clears the binding so the rest find nothing to do.
         .onChange(of: saveTrigger.wrappedValue) { _, _ in
+            guard !isSaving else { return }
             Task { await saveVehicle() }
         }
-        .onChange(of: pendingFramingImage.wrappedValue) { _, image in
-            guard let image else { return }
+        .onChange(of: pendingFramingImage.wrappedValue) { _, _ in
+            guard let image = pendingFramingImage.wrappedValue else { return }
             pendingFramingImage.wrappedValue = nil
             // Let capture sheet finish dismissing before growing List framing UI.
             Task { @MainActor in
@@ -326,6 +327,12 @@ struct PairingVehicleEditorForm: View {
                 .minimumScaleFactor(0.8)
         }
         .glassRow(position: activeDraft.fuelType == .electric ? .middle : .last)
+        // Lives on this one row: inside a List, modifiers on the editor's root are copied onto
+        // every row, so several presenters fought over the sheet and it closed by itself.
+        .displayReadingFlow(.odometer, isPresented: $isOdometerReaderPresented) { result in
+            guard case .odometer(let km) = result else { return }
+            updateDraft { $0.odometerKmText = String(km) }
+        }
 
         if activeDraft.fuelType == .electric {
             LabeledContent(L10n.pairingTabChargePrice) {

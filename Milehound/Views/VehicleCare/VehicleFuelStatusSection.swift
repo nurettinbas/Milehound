@@ -39,6 +39,7 @@ private struct VehicleFuelInsightLoader: ViewModifier {
     let vehicleID: UUID
     @Binding var insight: VehicleFuelInsight?
     @State private var reloadToken = 0
+    @Environment(\.loadsVehicleFuelInsight) private var loads
 
     private struct TaskKey: Hashable {
         var vehicleID: UUID
@@ -48,9 +49,23 @@ private struct VehicleFuelInsightLoader: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task(id: TaskKey(vehicleID: vehicleID, token: reloadToken)) {
+                guard loads else { return }
                 insight = await MilehoundQueryEngine.shared.fuelInsight(vehicleID: vehicleID)
             }
             .onStoreSave { reloadToken &+= 1 }
+    }
+}
+
+private struct LoadsVehicleFuelInsightKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// `false` keeps the fuel section from loading. Snapshot tests set it: the load is async,
+    /// so the section appeared only when it happened to finish before the image was taken.
+    var loadsVehicleFuelInsight: Bool {
+        get { self[LoadsVehicleFuelInsightKey.self] }
+        set { self[LoadsVehicleFuelInsightKey.self] = newValue }
     }
 }
 

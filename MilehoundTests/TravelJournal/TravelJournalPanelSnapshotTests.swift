@@ -10,15 +10,24 @@ import XCTest
 @MainActor
 final class TravelJournalPanelSnapshotTests: XCTestCase {
     private var container: ModelContainer!
+    private var savedTimeZone: TimeZone?
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         continueAfterFailure = true
+        // Trip times, day headers and "Night/Afternoon trip" follow the device time zone.
+        // The references were recorded in Istanbul; a UTC runner drew other hours.
+        savedTimeZone = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "Europe/Istanbul")!
         container = try ModelContainerFactory.makeInMemory()
     }
 
     override func tearDown() {
         container = nil
+        if let savedTimeZone {
+            NSTimeZone.default = savedTimeZone
+        }
+        savedTimeZone = nil
         super.tearDown()
     }
 

@@ -46,6 +46,8 @@ final class VehicleCareDetailSplitSnapshotTests: XCTestCase {
                     .environment(\.dynamicTypeSize, .large)
                     .environment(\.locale, Locale(identifier: "en_US"))
                     .environment(\.shellPalette, .sky)
+                    // The fuel section loads async; the references were taken before it arrived.
+                    .environment(\.loadsVehicleFuelInsight, false)
                     .frame(width: size.1.width, height: size.1.height)
                     let controller = UIHostingController(rootView: root)
                     controller.overrideUserInterfaceStyle = scheme.1 == .dark ? .dark : .light

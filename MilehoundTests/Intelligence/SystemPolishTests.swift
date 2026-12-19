@@ -94,6 +94,13 @@ final class VehicleVisualMatcherTests: XCTestCase {
         let printed = VehicleFeaturePrintCache.featurePrint(url: stripes)
         try XCTSkipIf(printed == nil, "Vision feature prints need the device model; the Simulator cannot load it.")
         let frame = try XCTUnwrap(printed)
+        // Some Simulator runtimes load the model but return a blank print: every photo is then
+        // distance 0 and the tie keeps candidate order. Two different images must differ.
+        var apart: Float = 0
+        if let circlePrint = VehicleFeaturePrintCache.featurePrint(url: circle) {
+            try frame.computeDistance(&apart, to: circlePrint)
+        }
+        try XCTSkipIf(apart < 0.01, "Vision returns blank feature prints on this runner; run on a device.")
         let match = VehicleVisualMatcher.Candidate(entity: VehicleEntity(id: UUID(), name: "Striped"), photoFileName: "stripes.png", photoURL: stripes)
         let other = VehicleVisualMatcher.Candidate(entity: VehicleEntity(id: UUID(), name: "Circle"), photoFileName: "circle.png", photoURL: circle)
 

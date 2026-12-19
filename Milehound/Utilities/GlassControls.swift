@@ -93,11 +93,12 @@ struct GlassToolbarSymbol: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shellPalette) private var shellPalette
     @Environment(\.glassToolbarClustered) private var clustered
+    @Environment(\.glassToolbarInPill) private var inPill
 
     var body: some View {
         glyph
             .modifier(GlassToolbarFrozenCircle(side: sampling.frozenCircleSide))
-            .modifier(GlassToolbarSystemHitFill(enabled: sampling == .system, clustered: clustered))
+            .modifier(GlassToolbarSystemHitFill(enabled: sampling == .system, clustered: clustered, inPill: inPill))
     }
 
     @ViewBuilder
@@ -200,10 +201,43 @@ private struct GlassToolbarClusteredKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct GlassToolbarInPillKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private extension EnvironmentValues {
     var glassToolbarClustered: Bool {
         get { self[GlassToolbarClusteredKey.self] }
         set { self[GlassToolbarClusteredKey.self] = newValue }
+    }
+
+    /// Set by `GlassToolbarPill`: glyphs drop their own circle and share one capsule.
+    var glassToolbarInPill: Bool {
+        get { self[GlassToolbarInPillKey.self] }
+        set { self[GlassToolbarInPillKey.self] = newValue }
+    }
+}
+
+/// Several nav-bar actions in one horizontal Liquid Glass capsule (Trip detail share,
+/// map expand, bell). Each glyph keeps a 44pt-tall hit area; the capsule hugs them.
+/// Put `GlassToolbarCircleButton`s and `MilehoundNotificationBell` inside: in the pill
+/// they draw bare glyphs. Hide the shared toolbar platter on the item that holds it.
+/// The glass sits behind the glyphs, so the bell badge can overhang the edge.
+struct GlassToolbarPill<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            content
+        }
+        .padding(.horizontal, GlassTokens.toolbarPillHorizontalInset)
+        .frame(height: GlassTokens.toolbarControlCircleSide)
+        .environment(\.glassToolbarInPill, true)
+        .glassCapsuleChrome()
     }
 }
 
@@ -217,19 +251,26 @@ struct GlassNavCircleIcon: View {
     var pointSize: CGFloat? = nil
     var side: CGFloat = GlassTokens.toolbarControlCircleSide
 
+    @Environment(\.glassToolbarInPill) private var inPill
+
     private var usesToolbarHit: Bool {
         side == GlassTokens.toolbarControlCircleSide
     }
 
     var body: some View {
-        GlassToolbarSymbol(
-            systemName: systemName,
-            isLoading: isLoading,
-            sampling: usesToolbarHit ? .system : .bare,
-            pointSize: pointSize ?? compactPointSize
-        )
-        .glassCircleChrome(side: side, frozen: frozen)
-        .contentShape(Circle())
+        if inPill {
+            // The pill draws the glass; the glyph only fills its slot.
+            GlassToolbarSymbol(systemName: systemName, isLoading: isLoading, pointSize: pointSize)
+        } else {
+            GlassToolbarSymbol(
+                systemName: systemName,
+                isLoading: isLoading,
+                sampling: usesToolbarHit ? .system : .bare,
+                pointSize: pointSize ?? compactPointSize
+            )
+            .glassCircleChrome(side: side, frozen: frozen)
+            .contentShape(Circle())
+        }
     }
 
     /// Body weight in a 44pt circle is ~17pt. Keep that ratio when the circle shrinks.
@@ -251,6 +292,8 @@ struct GlassToolbarCircleButton: View {
     var side: CGFloat = GlassTokens.toolbarControlCircleSide
     var action: () -> Void
 
+    @Environment(\.glassToolbarInPill) private var inPill
+
     var body: some View {
         Button(action: action) {
             GlassNavCircleIcon(
@@ -261,7 +304,7 @@ struct GlassToolbarCircleButton: View {
             )
         }
         .buttonStyle(.glassPlainHit)
-        .contentShape(Circle())
+        .contentShape(inPill ? AnyShape(Rectangle()) : AnyShape(Circle()))
     }
 }
 
@@ -289,10 +332,19 @@ struct GlassToolbarCollapseButton: View {
 private struct GlassToolbarSystemHitFill: ViewModifier {
     var enabled: Bool
     var clustered: Bool = false
+    var inPill: Bool = false
 
     func body(content: Content) -> some View {
         if enabled {
-            if clustered {
+            if inPill {
+                content
+                    .frame(
+                        width: GlassTokens.toolbarPillGlyphWidth,
+                        height: GlassTokens.toolbarControlCircleSide,
+                        alignment: .center
+                    )
+                    .contentShape(Rectangle())
+            } else if clustered {
                 content
                     .frame(
                         width: GlassTokens.toolbarClusterGlyphWidth,

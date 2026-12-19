@@ -3,7 +3,7 @@ name: test-dongusu
 description: >-
   Milehound testlerini her çalıştırışta zorunlu akış: test arka planda koşar,
   ilerleme yüzdesi her %5'te sohbete yazılır (ne olursa olsun), geçmeyen test
-  olursa hata çözülür ve suite baştan yeniden çalıştırılır; yeşil olana kadar
+  olursa hata çözülür ve yalnız düşen testler yeniden çalıştırılır (suite baştan alınmaz); yeşil olana kadar
   döngü sürer. Testleri çalıştırma, yeniden çalıştırma, doğrulama isteklerinde
   kullan: "testleri çalıştır", "run tests", ./scripts/run_tests.sh,
   scripts/test_focus.py, xcodebuild test, unit / snapshot / UI test, XCUITest,
@@ -11,7 +11,7 @@ description: >-
   yüzde, kalan süre.
 ---
 
-# Test döngüsü: yüzde sohbette, kırmızı → düzelt → baştan
+# Test döngüsü: yüzde sohbette, kırmızı → düzelt → düşenleri yeniden koş
 
 Bu akış her test çalıştırmasında uygulanır. Kullanıcı açıkça başka bir yol istemedikçe atlanmaz.
 
@@ -75,13 +75,13 @@ Kurallar:
 
 Başka her durum (derleme hatası, başarısız test, süre aşımı, çökme, takılma, sıfır olmayan çıkış) → **kırmızı.** 4. adıma geç.
 
-## 4. Kırmızı → düzelt → baştan çalıştır
+## 4. Kırmızı → düzelt → düşenleri yeniden çalıştır
 
 1. Sohbette sade bir dille söyle: ne kırıldı, hangi test ya da derleme adımı, suite yüzde kaçta kaldı.
 2. Nedeni bul: `build/test-focus/progress.log`, `build/test-focus/status.txt`, `build/test-focus/run.log`, `build/test-focus/last-run.json` (her testin mesajları, snapshot görüntü yolları), varsa `hang-*.txt`.
 3. Kök nedeni düzelt: uygulama ya da test kaynağı. Testi atlamak, `XCTSkip` eklemek, beklentiyi gevşetmek ya da testi silmek düzeltme sayılmaz.
 4. Hızlı kontrol: `python3 scripts/test_focus.py --failed` ile yalnız düşenleri aynı şekilde (arka plan + Monitor + yüzde) çalıştır. Hâlâ kırmızıysa 2. adıma dön.
-5. Düşenler geçince **tam suite'i baştan** çalıştır (1. adımdaki ilk komut, `--resume` değil). Bir düzeltme başka bir testi bozmuş olabilir; ancak baştan bir koşu bunu gösterir.
+5. Düşenler geçince döngü biter. **Tam suite'i baştan çalıştırma** (kullanıcı kararı: her düzeltmeden sonra 40 dakikalık koşu beklenmez). Koşu yarıda kaldıysa (iptal, çökme, takılma) `python3 scripts/test_focus.py --resume` ile kaldığı yerden devam et: yalnız bitmemiş ve düşen testler koşar.
 6. Yeşil olana kadar tekrarla.
 
 Yeni test dosyası eklediysen çalıştırmadan önce `python3 scripts/sync_xcode_test_sources.py` çalıştır.
@@ -104,4 +104,4 @@ Yeni test dosyası eklediysen çalıştırmadan önce `python3 scripts/sync_xcod
 | Başlat | `test_focus.py` arka planda → `progress.log` + `status.txt` |
 | İzle | Monitor + `watch.sh` → her %5'te sohbete tek satır (`%`, biten/toplam, geçen, kalan) |
 | Yeşil | Tablo ver, bitir |
-| Kırmızı | Nedeni bul → düzelt → `--failed` → tam suite baştan → tekrarla |
+| Kırmızı | Nedeni bul → düzelt → `--failed` (yarıda kaldıysa `--resume`) → düşenler yeşil olana kadar tekrarla |

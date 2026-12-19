@@ -543,35 +543,28 @@ struct TripDetailView: View {
         .toolbar {
             GlassToolbarNavTitleItem(title: L10n.tripDetailTitle)
             ToolbarItem(placement: .topBarTrailing) {
-                GlassToolbarCluster {
-                    GlassToolbarCircleButton(
-                        systemName: "square.and.arrow.up",
-                        isLoading: isRenderingShareCard,
-                        action: { Task { await renderShareCard() } }
-                    )
-                    .disabled(isRenderingShareCard)
-                    .accessibilityLabel(L10n.share)
-
-                    // The card slides away wherever it rests on a full-screen map (portrait
-                    // phone, upright Duo, landscape phone and closed cover). Split, side-panel
-                    // and stacked layouts keep the map in its own pane.
-                    if layout.tripDetailSupportsPanelDetents {
-                        GlassToolbarCircleButton(
-                            systemName: isMapExpanded
-                                ? "arrow.down.right.and.arrow.up.left"
-                                : "arrow.up.left.and.arrow.down.right",
-                            action: toggleMapExpanded
-                        )
-                        .accessibilityLabel(isMapExpanded ? L10n.mapExitFullscreen : L10n.mapFullscreen)
+                // The card slides away wherever it rests on a full-screen map (portrait
+                // phone, upright Duo, landscape phone and closed cover). Split, side-panel
+                // and stacked layouts keep the map in its own pane.
+                let showsExpand = layout.tripDetailSupportsPanelDetents
+                // The side-column capsule carries the bell only while it is drawn
+                // (upright Duo with the back parked under it). Every other posture
+                // and every turn keeps it here, so it is never missing or doubled.
+                if showsExpand || showsToolbarBell {
+                    // Two or three actions share one Liquid Glass capsule.
+                    GlassToolbarPill {
+                        tripDetailShareButton
+                        if showsExpand {
+                            tripDetailExpandButton
+                        }
+                        if showsToolbarBell {
+                            MilehoundNotificationBell()
+                                .buttonStyle(.glassPlainHit)
+                        }
                     }
-
-                    // The side-column capsule carries the bell only while it is drawn
-                    // (upright Duo with the back parked under it). Every other posture
-                    // and every turn keeps it here, so it is never missing or doubled.
-                    if showsToolbarBell {
-                        MilehoundNotificationBell()
-                            .buttonStyle(.glassPlainHit)
-                    }
+                } else {
+                    // Share alone keeps its own circle; a one-glyph capsule reads as a blob.
+                    tripDetailShareButton
                 }
             }
             .hideSharedToolbarBackgroundIfAvailable()
@@ -632,6 +625,26 @@ struct TripDetailView: View {
         } else {
             content
         }
+    }
+
+    private var tripDetailShareButton: some View {
+        GlassToolbarCircleButton(
+            systemName: "square.and.arrow.up",
+            isLoading: isRenderingShareCard,
+            action: { Task { await renderShareCard() } }
+        )
+        .disabled(isRenderingShareCard)
+        .accessibilityLabel(L10n.share)
+    }
+
+    private var tripDetailExpandButton: some View {
+        GlassToolbarCircleButton(
+            systemName: isMapExpanded
+                ? "arrow.down.right.and.arrow.up.left"
+                : "arrow.up.left.and.arrow.down.right",
+            action: toggleMapExpanded
+        )
+        .accessibilityLabel(isMapExpanded ? L10n.mapExitFullscreen : L10n.mapFullscreen)
     }
 
     @ViewBuilder

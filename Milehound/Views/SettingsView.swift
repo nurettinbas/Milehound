@@ -45,16 +45,16 @@ struct SettingsView: View {
     @Query(sort: \VehicleProfile.name) private var vehicles: [VehicleProfile]
     @Bindable private var settings = AppSettings.shared
 
-    @State private var exportURL: URL?
+    /// Drives the export share sheet. A `Bool` sheet reading a separate URL opened empty the first time.
+    @State private var exportShare: SharedFileItem?
     @State private var showShortcutsAutomationGuide = false
-    @State private var showExportSheet = false
     @State private var isExporting = false
     @State private var showAppLockUnavailableAlert = false
     @State private var showReportProblem = false
     @State private var tipJarSourceHidden = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showMailComposer = false
-    @State private var showReportShareSheet = false
+    @State private var reportShare: SharedFileItem?
     @State private var showReportShareFailed = false
     @State private var reportFileURL: URL?
     @FocusState private var focusedField: SettingsFocusedField?
@@ -474,10 +474,8 @@ struct SettingsView: View {
                 refreshNotificationAuthorization()
             }
         }
-        .sheet(isPresented: $showExportSheet) {
-            if let exportURL {
-                ExportActivityShareSheet(items: [exportURL])
-            }
+        .sheet(item: $exportShare) { item in
+            ExportActivityShareSheet(items: [item.url])
         }
         .sheet(isPresented: $showShortcutsAutomationGuide) {
             PairingShortcutsAutomationGuideView()
@@ -510,15 +508,13 @@ struct SettingsView: View {
                 }
             )
         }
-        .sheet(isPresented: $showReportShareSheet, onDismiss: cleanupReportFile) {
-            if let reportFileURL {
-                ExportActivityShareSheet(
-                    items: [
-                        L10n.settingsReportProblemShareHint(SupportMail.to),
-                        reportFileURL
-                    ]
-                )
-            }
+        .sheet(item: $reportShare, onDismiss: cleanupReportFile) { item in
+            ExportActivityShareSheet(
+                items: [
+                    L10n.settingsReportProblemShareHint(SupportMail.to),
+                    item.url
+                ]
+            )
         }
         .alert(L10n.appLockUnavailableTitle, isPresented: $showAppLockUnavailableAlert) {
             Button(L10n.ok, role: .cancel) {}
@@ -603,7 +599,7 @@ struct SettingsView: View {
             if MFMailComposeViewController.canSendMail() {
                 showMailComposer = true
             } else {
-                showReportShareSheet = true
+                reportShare = SharedFileItem(url: url)
             }
         } catch {
             cleanupReportFile()
@@ -667,8 +663,7 @@ struct SettingsView: View {
                         to: url
                     )
                 }.value
-                exportURL = url
-                showExportSheet = true
+                exportShare = SharedFileItem(url: url)
             } catch {
                 AppErrorPresenter.shared.present(error.localizedDescription)
             }
@@ -738,4 +733,10 @@ struct ExportActivityShareSheet: UIViewControllerRepresentable {
         .environment(PreviewData.shared.recordingService)
         .environment(GeocodingRetryService(geocodingService: GeocodingService()))
         .environment(AppLockService())
+}
+
+/// A file handed to a share sheet. Presenting by item keeps the sheet from opening before the file is known.
+struct SharedFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
 }
