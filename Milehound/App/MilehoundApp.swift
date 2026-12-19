@@ -322,7 +322,12 @@ struct MilehoundApp: App {
             if !UITestSupport.isEnabled, !TripRecordingService.sessionIsActive {
                 VehicleCareNotificationScheduler.evaluateKmReminders(in: modelContainer.mainContext)
             }
+            if !UITestSupport.isEnabled {
+                WeeklyDigestNotificationScheduler.reschedule(in: modelContainer.mainContext)
+            }
             refreshLockScreenWidgetStats()
+            IntelligenceCategoryFallback.schedulePass(container: modelContainer)
+            TripTitlePass.schedulePass(container: modelContainer)
             if !UITestSupport.isEnabled {
                 Task { @MainActor in
                     await runtime.geocodingRetryService.retryPendingTrips(in: modelContainer.mainContext)

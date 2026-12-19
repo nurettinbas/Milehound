@@ -379,6 +379,82 @@ final class TripMergeServiceTests: XCTestCase {
         }
     }
 
+    /// Merging moves the legs' GPS points instead of copying them. After a reload every recorded
+    /// point must still exist exactly once, belong to the merged trip, and keep its time, place and speed.
+    func testMergeKeepsEveryRecordedPointOnDisk() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MilehoundMergePoints-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        storeDirectory = directory
+        let storeURL = directory.appendingPathComponent("Milehound.store")
+        let schema = Schema(versionedSchema: MilehoundSchemaV11.self)
+
+        let diskContainer = try ModelContainer(for: schema, configurations: ModelConfiguration(url: storeURL))
+        let context = diskContainer.mainContext
+        let base = Date().addingTimeInterval(-4_000)
+        let first = makeDenseTrip(startedAt: base, pointCount: 300, distanceMeters: 2_000)
+        let second = makeDenseTrip(startedAt: base.addingTimeInterval(600), pointCount: 250, distanceMeters: 1_500)
+        context.insert(first)
+        context.insert(second)
+        try context.save()
+        let expected = (first.sortedPoints + second.sortedPoints).map {
+            PointRecord(timestamp: $0.timestamp, latitude: $0.latitude, longitude: $0.longitude, speedMps: $0.speedMps)
+        }
+
+        let mergedID = try TripMergeService.merge(trips: [first, second], into: context).id
+
+        let reopened = try ModelContainer(for: schema, configurations: ModelConfiguration(url: storeURL))
+        let allPoints = try reopened.mainContext.fetch(FetchDescriptor<TripPoint>())
+        XCTAssertEqual(allPoints.count, expected.count, "No point may be lost or left behind as a copy")
+        XCTAssertTrue(allPoints.allSatisfy { $0.trip?.id == mergedID }, "Every point belongs to the merged trip")
+
+        var descriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == mergedID })
+        descriptor.fetchLimit = 1
+        let reloaded = try XCTUnwrap(try reopened.mainContext.fetch(descriptor).first)
+        let stored = reloaded.sortedPoints
+        XCTAssertEqual(stored.map(\.sequence), Array(0..<expected.count))
+        XCTAssertEqual(stored.map {
+            PointRecord(timestamp: $0.timestamp, latitude: $0.latitude, longitude: $0.longitude, speedMps: $0.speedMps)
+        }, expected)
+    }
+
+    /// The UI path merges on the background worker; it must keep every point too.
+    func testBackgroundMergeKeepsEveryRecordedPoint() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MilehoundMergeWorker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        storeDirectory = directory
+        let storeURL = directory.appendingPathComponent("Milehound.store")
+        let schema = Schema(versionedSchema: MilehoundSchemaV11.self)
+
+        let diskContainer = try ModelContainer(for: schema, configurations: ModelConfiguration(url: storeURL))
+        let context = diskContainer.mainContext
+        let base = Date().addingTimeInterval(-4_000)
+        let first = makeDenseTrip(startedAt: base, pointCount: 1_200, distanceMeters: 8_000)
+        let second = makeDenseTrip(startedAt: base.addingTimeInterval(1_500), pointCount: 900, distanceMeters: 6_000)
+        context.insert(first)
+        context.insert(second)
+        try context.save()
+        let expectedCount = first.points.count + second.points.count
+
+        let mergedID = try await TripMergeService.merge(tripIDs: [first.id, second.id], container: diskContainer)
+
+        let reopened = try ModelContainer(for: schema, configurations: ModelConfiguration(url: storeURL))
+        let allPoints = try reopened.mainContext.fetch(FetchDescriptor<TripPoint>())
+        XCTAssertEqual(allPoints.count, expectedCount)
+        XCTAssertTrue(allPoints.allSatisfy { $0.trip?.id == mergedID })
+        let trips = try reopened.mainContext.fetch(FetchDescriptor<Trip>())
+        XCTAssertEqual(trips.map(\.id), [mergedID])
+        XCTAssertEqual(Set(allPoints.map(\.sequence)).count, expectedCount, "Sequences stay unique")
+    }
+
+    private struct PointRecord: Equatable {
+        let timestamp: Date
+        let latitude: Double
+        let longitude: Double
+        let speedMps: Double?
+    }
+
     private func makeDenseTrip(startedAt: Date, pointCount: Int, distanceMeters: Double) -> Trip {
         let endedAt = startedAt.addingTimeInterval(Double(pointCount))
         let trip = Trip(

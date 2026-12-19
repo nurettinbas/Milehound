@@ -12,7 +12,10 @@ Usage:
   python3 scripts/test_focus.py --no-build              # skip build-for-testing
 
 Live line (one updating line in a terminal; a new line every 5 % or 15 s when piped):
-  [████████░░░░░░░░░░░░]  41%  552/1344  ✓548 ✗2 ↷2  06:12 geçti  ~08:40 kaldı  ▶ Class/testName
+  Testler: %41 · 552/1344 test · çalışan 1 · ✓548 ✗2 ↷2 · 06:12 geçti · ~08:40 kaldı · iPhone · ▶ Class/testName
+Percent, done/total, elapsed and time left always cover the WHOLE run (every device pass),
+never just the current pass. Elapsed counts from the runner's start, build included.
+The same sentence is written to build/test-focus/status.txt on every update.
 
 Environment: DESTINATION overrides the simulator (xcodebuild -destination value);
 PAD_DESTINATION adds an iPad pass after the iPhone pass.
@@ -39,6 +42,7 @@ STATE_DIR = ROOT / "build" / "test-focus"
 STATE_FILE = STATE_DIR / "last-run.json"
 DURATIONS_FILE = STATE_DIR / "durations.json"
 LOG_FILE = STATE_DIR / "run.log"
+STATUS_FILE = STATE_DIR / "status.txt"
 DERIVED = ROOT / "build" / "DerivedData"
 TARGETS = {
     "unit": ("MilehoundTests", ROOT / "MilehoundTests"),
@@ -51,6 +55,7 @@ SUITES = {
         "PlannedRouteProgressTests",
         "PlannedRouteStoreTests",
         "TurnApproachTests",
+        "ManeuverMergeTests",
         "TurnScenarioReplayTests",
         "RouteMatcherPerformanceTests",
         "TurnApproachSnapshotTests",
@@ -81,19 +86,30 @@ CLASS_RE = re.compile(r"^\s*(?:final\s+|open\s+)?class\s+(\w+)\s*:\s*(\w+)", re.
 FUNC_RE = re.compile(r"^\s*(?:@MainActor\s+)?(?:override\s+)?func (test\w*)\s*\(", re.M)
 
 IS_TTY = sys.stdout.isatty()
-BAR_WIDTH = 20
 PIPED_EVERY_PERCENT = 5
 PIPED_EVERY_SECONDS = 15
 PIPED_MIN_GAP_SECONDS = 3
+
+
+def write_status(text: str) -> None:
+    """Latest one-line progress for agents. Always the whole-run totals, never a phase fraction."""
+    try:
+        STATUS_FILE.write_text(text.rstrip() + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def say(text: str = "") -> None:
     if IS_TTY:
         sys.stdout.write("\r\033[K")
     print(text, flush=True)
+    if text.startswith(("Testler:", "▸ Toplam:", "▸ Derleme", "Derleme:", "✓ Derleme", "✗ Derleme",
+                        "▸ Testler sayılıyor", "▸ Derleme bekleniyor")):
+        write_status(text)
 
 
 def live(text: str) -> None:
+    write_status(text)
     if IS_TTY:
         try:
             width = os.get_terminal_size().columns - 1
@@ -239,8 +255,8 @@ def base_cmd(action: str, destination: str) -> list[str]:
     ]
 
 
-def build(destination: str, log, phase: str) -> bool:
-    say(f"▸ {phase} Derleme (build-for-testing)…")
+def build(destination: str, log) -> bool:
+    say("▸ Derleme (build-for-testing)…")
     started = time.time()
     compiled = 0
     proc = subprocess.Popen(base_cmd("build-for-testing", destination), cwd=ROOT,
@@ -256,8 +272,9 @@ def build(destination: str, log, phase: str) -> bool:
         if " error: " in line and len(errors) < 15:
             errors.append(line.strip())
         tick += 1
-        text = f"  {spinner[tick % len(spinner)]} derleniyor  {clock(time.time() - started)}  {compiled} adım"
-        live(text)
+        text = (f"Derleme: {clock(time.time() - started)} geçti · {compiled} adım · "
+                f"toplam test sayısı derlemeden sonra")
+        live(f"  {spinner[tick % len(spinner)]} {text}")
         if not IS_TTY and time.time() - last_piped >= PIPED_EVERY_SECONDS:
             last_piped = time.time()
             say(text)
@@ -364,6 +381,7 @@ def run_tests(
     estimator: Estimator,
     result_bundle: str | None,
     log,
+    overall: dict,
 ) -> int:
     total = len(expected)
     results = state["tests"]
@@ -395,23 +413,30 @@ def run_tests(
     piped = {"percent": PIPED_EVERY_PERCENT, "at": time.time()}
     stop = threading.Event()
 
+    def grand() -> tuple[int, int]:
+        # Whole run: passes already finished + this pass + passes still to come.
+        return overall["done_before"] + counts["done"], overall["done_before"] + total + overall["after_count"]
+
     def line_text() -> str:
-        done = counts["done"]
-        share = min(1.0, done / total) if total else 1.0
-        filled = int(share * BAR_WIDTH)
-        bar = "█" * filled + "░" * (BAR_WIDTH - filled)
+        done, all_tests = grand()
+        share = min(1.0, done / all_tests) if all_tests else 1.0
         remaining = [test for test in expected if test not in finished]
-        left = estimator.seconds_left(remaining, current[0], time.time() - last_move[0])
-        eta = f"  ~{clock(left)} kaldı" if remaining else ""
-        now = f"  ▶ {current[0]}" if current[0] else ""
-        return (f"[{bar}] {int(share * 100):3d}%  {done}/{total}  "
-                f"✓{counts['passed']} ✗{counts['failed']} ↷{counts['skipped']}  "
-                f"{clock(time.time() - started)} geçti{eta}{now}")
+        left = estimator.seconds_left(remaining, current[0], time.time() - last_move[0]) + overall["after_seconds"]
+        eta = f"~{clock(left)} kaldı" if done < all_tests else "bitti"
+        running = 1 if current[0] else 0
+        now = f" · ▶ {current[0]}" if current[0] else ""
+        device = overall.get("pass_title") or ""
+        device_bit = f" · {device}" if device else ""
+        return (f"Testler: %{int(share * 100)} · {done}/{all_tests} test · çalışan {running} · "
+                f"✓{overall['passed'] + counts['passed']} ✗{overall['failed'] + counts['failed']} "
+                f"↷{overall['skipped'] + counts['skipped']} · "
+                f"{clock(time.time() - overall['started'])} geçti · {eta}{device_bit}{now}")
 
     def maybe_pipe_line(force: bool = False) -> None:
         if IS_TTY:
             return
-        percent = counts["done"] * 100 // total if total else 100
+        done, all_tests = grand()
+        percent = done * 100 // all_tests if all_tests else 100
         since = time.time() - piped["at"]
         due = (percent >= piped["percent"] and since >= PIPED_MIN_GAP_SECONDS) or since >= PIPED_EVERY_SECONDS
         if force or due:
@@ -528,6 +553,9 @@ def run_tests(
     state["exitCode"] = proc.returncode
     save_json(path, state)
     save_json(DURATIONS_FILE, estimator.history)
+    overall["done_before"] += counts["done"]
+    for key in ("passed", "failed", "skipped"):
+        overall[key] += counts[key]
     return proc.returncode
 
 
@@ -582,6 +610,8 @@ def main() -> int:
     parser.add_argument("--destination", help="xcodebuild -destination (default: DESTINATION or a booted iPhone)")
     parser.add_argument("--pad-destination", default=os.environ.get("PAD_DESTINATION") or None,
                         help="second pass on an iPad simulator")
+    parser.add_argument("--legacy-destination", default=os.environ.get("LEGACY_DESTINATION") or None,
+                        help="extra pass on an iOS 17/18 simulator (no Apple Intelligence)")
     parser.add_argument("--result-bundle", help="xcresult path for the iPhone pass (iPad adds -ipad)")
     args = parser.parse_args()
 
@@ -631,36 +661,42 @@ def main() -> int:
     if args.pad_destination:
         pad_bundle = args.result_bundle.replace(".xcresult", "-ipad.xcresult") if args.result_bundle else None
         devices.append(("ipad", "iPad", args.pad_destination, pad_bundle))
-    steps = (0 if args.no_build else 1) + 1 + len(devices)
-    step = [0]
-
-    def phase() -> str:
-        step[0] += 1
-        return f"{step[0]}/{steps}"
-
+    if args.legacy_destination:
+        legacy_bundle = args.result_bundle.replace(".xcresult", "-legacy.xcresult") if args.result_bundle else None
+        devices.append(("legacy", "Legacy iOS", args.legacy_destination, legacy_bundle))
+    run_started = time.time()
+    write_status("Derleme bekleniyor · toplam test sayısı henüz yok")
     say(f"▸ Simülatör: {destination}")
     prepare_simulator(destination)
     estimator = Estimator(catalog, load_json(DURATIONS_FILE) or {})
     status = 0
 
     with LOG_FILE.open("w", encoding="utf-8") as log:
-        if not args.no_build and not build(destination, log, phase()):
+        if not args.no_build and not build(destination, log):
             return 1
         if not expected:
-            say(f"▸ {phase()} Testler listeleniyor…")
+            say("▸ Testler sayılıyor…")
             expected = enumerate_tests(destination, only) or []
             if not expected:
                 expected = [test for name in selection if "/" not in name for test in catalog.static_tests(name)]
                 expected += [item for item in selection if "/" in item]
             expected = [t for t in expected if any(t == s or t.startswith(s + "/") for s in selection)]
         else:
-            say(f"▸ {phase()} {len(expected)} test önceki çalışmadan alındı")
-        for device, title, dest, bundle in devices:
+            say(f"▸ {len(expected)} test önceki çalışmadan alındı")
+        per_pass = estimator.seconds_left(list(expected), None, 0)
+        grand_total = len(expected) * len(devices)
+        split = " + ".join(f"{title} {len(expected)}" for _, title, _, _ in devices)
+        say(f"▸ Toplam: {grand_total} test ({split}) · tahmini test süresi ~{clock(per_pass * len(devices))}")
+        overall = {"started": run_started, "done_before": 0, "passed": 0, "failed": 0, "skipped": 0}
+        for index, (device, title, dest, bundle) in enumerate(devices):
             if device != "iphone":
                 prepare_simulator(dest)
                 state = {**state, "tests": {}}
-            say(f"▸ {phase()} {title} testleri ({label}): {len(expected)} test")
-            run_tests(dest, only, list(expected), state, device, catalog, estimator, bundle, log)
+            later = len(devices) - index - 1
+            overall.update(after_count=len(expected) * later, after_seconds=per_pass * later,
+                           pass_title=title)
+            say(f"▸ {title} testleri ({label}): {len(expected)} test · koşu toplamı {grand_total}")
+            run_tests(dest, only, list(expected), state, device, catalog, estimator, bundle, log, overall)
             status = max(status, summary(state, expected, title))
     return status
 

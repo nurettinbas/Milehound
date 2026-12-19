@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Milehound
 
@@ -132,6 +133,85 @@ final class TravelJournalMapFitTests: XCTestCase {
         XCTAssertEqual(portrait, (page.width - 80) * 0.48, accuracy: 0.5)
         XCTAssertLessThan(landscape, page.height / 2)
         XCTAssertGreaterThan(landscape, compact)
+    }
+
+    // MARK: - iPad corner card (stacked portrait, floating landscape)
+
+    private func padPadding(
+        page: CGSize,
+        expanded: Bool,
+        trailing: Bool = true,
+        cardHeight: CGFloat = 180
+    ) -> UIEdgeInsets {
+        TravelJournalMapFit.padding(
+            style: page.width > page.height ? .floatingPanel : .stacked,
+            mapExpanded: expanded,
+            mapSize: page,
+            topChrome: 74,
+            bottomChrome: 20,
+            sheetHeight: 0,
+            trailingCover: 0,
+            homeIndicator: 20,
+            coverCardWidth: expanded ? 0 : TravelJournalPadCardMetrics.width(screenWidth: page.width),
+            coverCardHeight: expanded ? 0 : cardHeight,
+            coverCardIsTrailing: trailing
+        )
+    }
+
+    func testIPadRouteFramesBesideTheCornerCardOnEveryPadSize() {
+        let pages: [CGSize] = [
+            CGSize(width: 820, height: 1180),   // 11-inch portrait
+            CGSize(width: 1180, height: 820),   // 11-inch landscape
+            CGSize(width: 744, height: 1133),   // mini
+            CGSize(width: 1376, height: 1032),  // 13-inch landscape
+        ]
+        for page in pages {
+            let card = TravelJournalPadCardMetrics.width(screenWidth: page.width)
+            let padding = padPadding(page: page, expanded: false)
+            XCTAssertGreaterThan(padding.right, card, "\(page): route clears the card")
+            XCTAssertGreaterThan(padding.bottom, 180, "\(page): route sits above the card")
+            let usable = page.width - padding.left - padding.right
+            XCTAssertGreaterThan(usable, page.width * 0.3, "\(page): a real map area is left")
+            XCTAssertGreaterThan(page.height - padding.top - padding.bottom, 200, "\(page)")
+        }
+    }
+
+    func testIPadExpandedMapDropsTheCardInset() {
+        let page = CGSize(width: 1180, height: 820)
+        let padding = padPadding(page: page, expanded: true)
+        XCTAssertEqual(padding.left, padding.right, accuracy: 0.5)
+        XCTAssertLessThan(padding.bottom, 180)
+    }
+
+    func testIPadRightToLeftMovesTheCardInsetToTheLeft() {
+        let page = CGSize(width: 820, height: 1180)
+        let rtl = padPadding(page: page, expanded: false, trailing: false)
+        let ltr = padPadding(page: page, expanded: false, trailing: true)
+        XCTAssertGreaterThan(rtl.left, rtl.right)
+        XCTAssertEqual(rtl.left, ltr.right, accuracy: 0.5)
+    }
+
+    func testIPadOpenCardStaysOnScreenOnEveryPadSize() {
+        let pages: [(CGSize, Bool)] = [
+            (CGSize(width: 820, height: 1180), false),
+            (CGSize(width: 1180, height: 820), true),
+            (CGSize(width: 744, height: 1133), false),
+            (CGSize(width: 1376, height: 1032), true),
+        ]
+        for (page, landscape) in pages {
+            let compact: CGFloat = 170
+            let bottom: CGFloat = 20
+            let openSpan = page.height - 74 - bottom - 12
+            let open = TravelJournalPadCardMetrics.expandedHeight(
+                pageHeight: page.height,
+                openSpan: openSpan,
+                compact: compact,
+                landscape: landscape,
+                bottomInset: bottom
+            )
+            XCTAssertGreaterThan(open, compact, "\(page)")
+            XCTAssertLessThan(open + bottom, page.height - 74, "\(page): open card stays under the bar")
+        }
     }
 }
 

@@ -24,6 +24,7 @@ struct VehicleDetailView: View {
     @State private var hasUnsavedVehicleEdits = false
     @State private var vehicleSaveTrigger = 0
     @State private var vehicleSaveDisabled = false
+    @State private var fuelInsight: VehicleFuelInsight?
     @State private var photoSheet: VehiclePhotoSheetRoute?
     @State private var pendingFramingImage: UIImage?
     @FocusState private var vehicleEditorFocus: PairingVehicleFocusedField?
@@ -108,6 +109,8 @@ struct VehicleDetailView: View {
                 title: vehicle?.name ?? L10n.string("vehicles.care.detail.title")
             )
         }
+        .onAppear { IntentDonations.vehicleCareViewed() }
+        .loadsVehicleFuelInsight(vehicleID: vehicleID, into: $fuelInsight)
         .vehicleEditorUnsavedChangesGuard($hasUnsavedVehicleEdits)
         .vehiclePhotoFlowSheets(
             photoSheet: $photoSheet,
@@ -189,7 +192,7 @@ struct VehicleDetailView: View {
                             .transition(MilehoundMotion.panePushCover(reduceMotion: reduceMotion))
                     } else {
                         careList(showsAtmosphere: false, widePane: true) {
-                            VehicleFuelStatusSection(vehicleID: vehicleID)
+                            VehicleFuelStatusSection(insight: fuelInsight)
                             trackingBlock
                             expensesBlock
                         }
@@ -204,7 +207,7 @@ struct VehicleDetailView: View {
         } else {
             careList(showsAtmosphere: true, widePane: false) {
                 profileBlock(vehicle: vehicle)
-                VehicleFuelStatusSection(vehicleID: vehicleID)
+                VehicleFuelStatusSection(insight: fuelInsight)
                 trackingBlock
                 expensesBlock
             }
@@ -377,7 +380,16 @@ struct VehicleDetailView: View {
                     }
                 }
             } header: {
-                Text(L10n.string("vehicles.care.expenses.section"))
+                if IntelligenceGate.shared.canGenerate {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(L10n.string("vehicles.care.expenses.section"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        AssistantEntryButton(contextVehicleID: vehicleID)
+                            .textCase(nil)
+                    }
+                } else {
+                    Text(L10n.string("vehicles.care.expenses.section"))
+                }
             } footer: {
                 Text(L10n.string("vehicles.care.expenses.footer"))
                     .font(.caption)

@@ -35,6 +35,34 @@ final class TabSelection {
         selectedTab = .trips
     }
 
+    /// Search text the Trips list applies when it next appears ("March 2026" from the Ask panel).
+    private(set) var pendingTripSearch: String?
+
+    func openTrips(search: String) {
+        pendingTripSearch = search
+        selectedTab = .trips
+    }
+
+    func consumePendingTripSearch() -> String? {
+        let value = pendingTripSearch
+        pendingTripSearch = nil
+        return value
+    }
+
+    /// Settings section to scroll to when Settings next appears.
+    private(set) var pendingSettingsPane: SettingsPane?
+
+    func openSettings(pane: SettingsPane) {
+        pendingSettingsPane = pane
+        selectedTab = .settings
+    }
+
+    func consumePendingSettingsPane() -> SettingsPane? {
+        let value = pendingSettingsPane
+        pendingSettingsPane = nil
+        return value
+    }
+
     func openNotifications() {
         showNotificationsCover = true
     }

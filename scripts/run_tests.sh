@@ -8,6 +8,10 @@ DESTINATION="${DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=26.5}"
 # Optional second pass for the iPad tab rail and wide panes. iPhone runs skip those UI tests.
 # PAD_DESTINATION="platform=iOS Simulator,name=iPad Air 11-inch (M4),OS=26.5" ./scripts/run_tests.sh
 PAD_DESTINATION="${PAD_DESTINATION:-}"
+# Optional pass on iOS 17 or 18, where Apple Intelligence is absent: every AI entry must stay
+# hidden and layouts must match the iOS 26 references.
+# LEGACY_DESTINATION="platform=iOS Simulator,name=iPhone 15,OS=17.5" ./scripts/run_tests.sh
+LEGACY_DESTINATION="${LEGACY_DESTINATION:-}"
 RESULT_BUNDLE="${RESULT_BUNDLE:-build/TestResults.xcresult}"
 INCLUDE_UI_TESTS="${INCLUDE_UI_TESTS:-1}"
 ONLY_UI_TESTS="${ONLY_UI_TESTS:-0}"
@@ -25,7 +29,7 @@ esac
 
 mkdir -p build
 
-# Local runs show a live progress line (done/total, failures, time left, current test).
+# Local runs show a live progress line: total tests, done/total, percent, elapsed, time left.
 # CI and RAW=1 keep the plain xcodebuild log below.
 if [[ "${CI:-}" != "true" && "${RAW:-0}" != "1" && "$XCODEBUILD_ACTION" == "test" ]]; then
   TARGET_KIND="all"
@@ -161,29 +165,36 @@ else
   echo "All tests passed."
 fi
 
-if [[ -n "$PAD_DESTINATION" && "$XCODEBUILD_ACTION" != "build-for-testing" ]]; then
-  PAD_BUNDLE="${RESULT_BUNDLE%.xcresult}-ipad.xcresult"
-  rm -rf "$PAD_BUNDLE"
-  echo "Running iPad destination: $PAD_DESTINATION"
-  PAD_ARGV=("${XCODEBUILD_ARGV[@]}")
-  for i in "${!PAD_ARGV[@]}"; do
-    if [[ "${PAD_ARGV[$i]}" == "-destination" ]]; then
-      PAD_ARGV[$((i + 1))]="$PAD_DESTINATION"
+run_extra_destination() {
+  local label="$1"
+  local destination="$2"
+  local suffix="$3"
+  [[ -n "$destination" && "$XCODEBUILD_ACTION" != "build-for-testing" ]] || return 0
+  local bundle="${RESULT_BUNDLE%.xcresult}-${suffix}.xcresult"
+  rm -rf "$bundle"
+  echo "Running $label destination: $destination"
+  local argv=("${XCODEBUILD_ARGV[@]}")
+  for i in "${!argv[@]}"; do
+    if [[ "${argv[$i]}" == "-destination" ]]; then
+      argv[$((i + 1))]="$destination"
     fi
-    if [[ "${PAD_ARGV[$i]}" == "-resultBundlePath" ]]; then
-      PAD_ARGV[$((i + 1))]="$PAD_BUNDLE"
+    if [[ "${argv[$i]}" == "-resultBundlePath" ]]; then
+      argv[$((i + 1))]="$bundle"
     fi
   done
   set +e
-  xcodebuild "${PAD_ARGV[@]}"
-  PAD_STATUS=$?
+  xcodebuild "${argv[@]}"
+  local status=$?
   set -e
-  if [[ "$PAD_STATUS" -ne 0 ]]; then
-    echo "iPad xcodebuild failed with status $PAD_STATUS"
-    echo "Result bundle: $PAD_BUNDLE"
-    RESULT_BUNDLE="$PAD_BUNDLE"
+  if [[ "$status" -ne 0 ]]; then
+    echo "$label xcodebuild failed with status $status"
+    echo "Result bundle: $bundle"
+    RESULT_BUNDLE="$bundle"
     print_failure_summary
-    exit "$PAD_STATUS"
+    exit "$status"
   fi
-  echo "iPad tests passed."
-fi
+  echo "$label tests passed."
+}
+
+run_extra_destination "iPad" "$PAD_DESTINATION" "ipad"
+run_extra_destination "Legacy iOS" "$LEGACY_DESTINATION" "legacy"

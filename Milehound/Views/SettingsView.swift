@@ -86,6 +86,21 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        settingsChromeBody
+            .onAppear(perform: consumePendingSettingsPane)
+            .onChange(of: TabSelection.shared.pendingSettingsPane) { _, _ in
+                consumePendingSettingsPane()
+            }
+    }
+
+    /// Deep link from the Ask panel (Places for Home and Work).
+    private func consumePendingSettingsPane() {
+        guard let pane = TabSelection.shared.consumePendingSettingsPane() else { return }
+        selectSettingsPane(pane)
+    }
+
+    @ViewBuilder
+    private var settingsChromeBody: some View {
         switch layout.settingsChrome {
         case .form:
             settingsForm
@@ -248,6 +263,7 @@ struct SettingsView: View {
                                 format: .number
                             )
                             .keyboardType(.decimalPad)
+                            .writingToolsDisabledIfAvailable()
                             .multilineTextAlignment(.leading)
                             .focused($focusedField, equals: .fuelPrice(type))
                             .glassInputField()
@@ -284,6 +300,7 @@ struct SettingsView: View {
                 LabeledContent(L10n.settingsPrivacyRadius) {
                     TextField(L10n.settingsPrivacyRadiusUnit, value: $settings.privacyRadiusMeters, format: .number)
                         .keyboardType(.numberPad)
+                        .writingToolsDisabledIfAvailable()
                         .multilineTextAlignment(.trailing)
                         .focused($focusedField, equals: .privacyRadius)
                         .glassInputField()
@@ -299,6 +316,8 @@ struct SettingsView: View {
                         TripStore.syncWidgetWeekDistance(in: modelContext)
                     }
                 IntelligenceSettingsRow(settings: settings)
+                    .glassRow(position: .middle)
+                WeeklyDigestSettingsRow(settings: settings)
                     .glassRow(position: .middle)
                 LabeledContent(L10n.settingsAutoDelete) {
                     Picker(L10n.settingsAutoDelete, selection: $settings.autoDeleteDays) {
@@ -695,6 +714,8 @@ struct SettingsView: View {
                 } else {
                     settings.appLockEnabled = newValue
                 }
+                // The Monday digest drops its numbers while App Lock is on.
+                WeeklyDigestNotificationScheduler.reschedule(in: modelContext)
             }
         )
     }

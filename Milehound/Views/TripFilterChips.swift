@@ -19,6 +19,9 @@ struct TripListFiltersBar: View {
     var weekSummaryText: String = ""
     var weekSummaryRefreshToken: Int = 0
     var isWeekSummaryRefreshing: Bool = false
+    /// Second line under the week summary: model sentence or its rule text. `nil` keeps no room
+    /// for it (model not ready, setting off, or no trips this week).
+    var weekDigestLine: String?
 
     @Namespace private var dateChipNamespace
     @Namespace private var vehicleChipNamespace
@@ -26,6 +29,8 @@ struct TripListFiltersBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shellPalette) private var shellPalette
+    @Environment(\.milehoundLayout) private var layout
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isFiltersExpanded = false
 
     private var dateSelectionKey: String {
@@ -50,6 +55,13 @@ struct TripListFiltersBar: View {
         !weekSummaryText.isEmpty
     }
 
+    /// Short landscape screens keep their height for rows; typing a search hides it too.
+    private var visibleWeekDigestLine: String? {
+        guard showsWeekSummary, layout.layoutClass != .phoneLandscape else { return nil }
+        guard !searchFocused.wrappedValue, searchText.isEmpty else { return nil }
+        return weekDigestLine
+    }
+
     private var sortedVehicles: [VehicleProfile] {
         vehicles.sorted { lhs, rhs in
             if lhs.isDefault != rhs.isDefault { return lhs.isDefault }
@@ -72,6 +84,9 @@ struct TripListFiltersBar: View {
 
             if showsWeekSummary && listMode == .trips {
                 weekSummaryRow
+                if let line = visibleWeekDigestLine {
+                    weekDigestRow(line)
+                }
             }
 
             HStack(alignment: .center, spacing: 8) {
@@ -146,6 +161,23 @@ struct TripListFiltersBar: View {
         .accessibilityLabel("\(L10n.lastSevenDays). \(weekSummaryText)")
     }
 
+    /// Two lines are always reserved, so a sentence arriving after the rule text never moves
+    /// the list. Accessibility sizes wrap fully instead: reading wins over a fixed height.
+    /// Not part of the refresh glint.
+    private func weekDigestRow(_ line: String) -> some View {
+        let wrapsFully = dynamicTypeSize.isAccessibilitySize
+        return Text(line)
+            .font(.caption2)
+            .foregroundStyle(GlassText.secondary(for: colorScheme))
+            .lineLimit(wrapsFully ? 8 : 2, reservesSpace: !wrapsFully)
+            .fixedSize(horizontal: false, vertical: wrapsFully)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 24)
+            .contentTransition(.opacity)
+            .animation(reduceMotion || UITestSupport.isEnabled ? nil : MilehoundMotion.snappy, value: line)
+            .accessibilityIdentifier("trips.week.digest")
+    }
+
     private var weekSummaryAnimationID: String {
         WeekSummaryRefresh.animationID(text: weekSummaryText, token: weekSummaryRefreshToken)
     }
@@ -168,6 +200,7 @@ struct TripListFiltersBar: View {
                 .autocorrectionDisabled()
                 .focused(searchFocused)
                 .submitLabel(.search)
+                .accessibilityIdentifier("trips.search")
                 .onSubmit {
                     searchFocused.wrappedValue = false
                     KeyboardDismiss.dismiss()
@@ -206,10 +239,12 @@ struct TripListFiltersBar: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 3)
                     .transition(.opacity)
+                    // On the indicator, not the field: a value on the container would hide typed text.
+                    .accessibilityElement()
+                    .accessibilityLabel(L10n.searchWorking)
                     .accessibilityIdentifier("trips.search.activity")
             }
         }
-        .accessibilityValue(isSearchBusy ? L10n.searchWorking : "")
     }
 
     private var filtersToggleButton: some View {

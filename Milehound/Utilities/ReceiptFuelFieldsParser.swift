@@ -92,7 +92,7 @@ enum ReceiptFuelFieldsParser {
         var litres: Double?
         var price: Double?
         for row in rows {
-            let folded = ReceiptAmountParser.fold(row)
+            let folded = ReceiptAmountParser.foldKeepingPunctuation(row)
             if litres == nil, let match = folded.firstMatch(of: litrePattern) {
                 let token = match.output.1.map(String.init) ?? match.output.2.map(String.init)
                 if let token, let value = decimal(token), plausibleLitres.contains(value) { litres = value }

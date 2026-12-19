@@ -39,6 +39,9 @@ struct YearRecapHubCard: View {
         .task(id: routePrewarmID, priority: .utility) {
             await prewarmRouteSnapshot()
         }
+        .task(id: snapshot, priority: .utility) {
+            await YearRecapNarrative.prepare(for: snapshot)
+        }
     }
 
     /// Year alone does not change when the empty card is replaced by a real snapshot.

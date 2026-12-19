@@ -852,8 +852,12 @@ enum L10n {
     static var journalCreate: String { string("journal.create") }
     static var journalNone: String { string("journal.none") }
 
+    /// One vs many, like `destinationSheetTrips`: "1 trip", never "1 trips".
     static func journalTripCount(_ count: Int) -> String {
-        String(format: string("journal.trip_count"), count)
+        if count == 1 {
+            return string("journal.trip_count.one")
+        }
+        return String(format: string("journal.trip_count"), count)
     }
 
     static func journalDateRange(start: Date, end: Date) -> String {

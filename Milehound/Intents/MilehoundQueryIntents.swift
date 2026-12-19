@@ -193,6 +193,58 @@ struct PeriodSummaryIntent: AppIntent {
     }
 }
 
+/// Estimated fuel cost of trips, optionally Home ↔ Work only. Same engine and sentence as the Ask panel.
+struct TripCostIntent: AppIntent {
+    nonisolated static var title: LocalizedStringResource { "intent.trip_cost.title" }
+    nonisolated static var description: IntentDescription {
+        IntentDescription("intent.trip_cost.description", categoryName: "intent.category.trips")
+    }
+    nonisolated static var openAppWhenRun: Bool { false }
+    nonisolated static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    @Parameter(title: "intent.param.period", default: .thisMonth)
+    var period: IntentPeriod
+
+    @Parameter(title: "intent.param.commute_only", default: false)
+    var commuteOnly: Bool
+
+    @Parameter(title: "shortcut.start.vehicle")
+    var vehicle: VehicleEntity?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("\(\.$period)") {
+            \.$commuteOnly
+            \.$vehicle
+        }
+    }
+
+    init() {}
+
+    init(period: IntentPeriod, commuteOnly: Bool = false) {
+        self.period = period
+        self.commuteOnly = commuteOnly
+    }
+
+    var query: MilehoundQuery {
+        MilehoundQuery(
+            topic: .tripCost,
+            period: period.queryPeriod,
+            vehicleID: vehicle?.id,
+            tripScope: commuteOnly ? .commute : .all
+        )
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
+        let output = await IntentQueryRunner.run(query)
+        return .result(
+            value: output.sentence,
+            dialog: IntentDialog(stringLiteral: output.sentence),
+            view: QueryAnswerSnippetView(sentence: output.sentence, answer: output.answer)
+        )
+    }
+}
+
 struct ExpenseQueryIntent: AppIntent {
     nonisolated static var title: LocalizedStringResource { "intent.expense_query.title" }
     nonisolated static var description: IntentDescription {
@@ -320,6 +372,9 @@ struct LastTripIntent: AppIntent {
 /// Opens a trip from Siri, Spotlight, Shortcuts, or Visual Intelligence.
 struct OpenTripIntent: OpenIntent {
     nonisolated static var title: LocalizedStringResource { "intent.open_trip.title" }
+    nonisolated static var description: IntentDescription {
+        IntentDescription("intent.open_trip.description")
+    }
     nonisolated static var isDiscoverable: Bool { true }
 
     @Parameter(title: "intent.entity.trip")
@@ -341,6 +396,9 @@ struct OpenTripIntent: OpenIntent {
 /// Opens a vehicle's care page.
 struct OpenVehicleIntent: OpenIntent {
     nonisolated static var title: LocalizedStringResource { "intent.open_vehicle.title" }
+    nonisolated static var description: IntentDescription {
+        IntentDescription("intent.open_vehicle.description")
+    }
     nonisolated static var isDiscoverable: Bool { true }
 
     @Parameter(title: "shortcut.start.vehicle")
@@ -372,6 +430,15 @@ enum IntentDonations {
 
     static func vehicleCareViewed() {
         donate(NextServiceIntent())
+    }
+
+    /// Call before the session starts; the recording guard drops it afterwards.
+    static func tripStartRequested(vehicleID: UUID?) {
+        guard let vehicleID,
+              let entity = VehicleEntityQuery.fetchSortedEntities(from: AppServices.modelContainer.mainContext)
+                .first(where: { $0.id == vehicleID })
+        else { return }
+        donate(StartTripRecordingIntent(vehicle: entity))
     }
 
     private static func donate<Intent: AppIntent>(_ intent: Intent) {

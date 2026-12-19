@@ -46,25 +46,36 @@ class MilehoundUITestCase: XCTestCase {
     }
 
     func tabButton(identifier: String, fallbackLabels: String...) -> XCUIElement {
-        let inTabBar = app.tabBars.buttons[identifier]
-        if inTabBar.waitForExistence(timeout: 1) {
-            return inTabBar
+        let inTabBar = app.tabBars.buttons.matching(identifier: identifier)
+        if inTabBar.firstMatch.waitForExistence(timeout: 1) {
+            return visibleMatch(inTabBar)
         }
-        let byIdentifier = app.buttons[identifier]
-        if byIdentifier.waitForExistence(timeout: 1) {
-            return byIdentifier
+        let byIdentifier = app.buttons.matching(identifier: identifier)
+        if byIdentifier.firstMatch.waitForExistence(timeout: 1) {
+            return visibleMatch(byIdentifier)
         }
         for label in fallbackLabels {
-            let tabBarButton = app.tabBars.buttons[label]
-            if tabBarButton.waitForExistence(timeout: 0.5) {
-                return tabBarButton
+            let tabBarButton = app.tabBars.buttons.matching(identifier: label)
+            if tabBarButton.firstMatch.waitForExistence(timeout: 0.5) {
+                return visibleMatch(tabBarButton)
             }
-            let button = app.buttons[label]
-            if button.waitForExistence(timeout: 0.5) {
-                return button
+            let button = app.buttons.matching(identifier: label)
+            if button.firstMatch.waitForExistence(timeout: 0.5) {
+                return visibleMatch(button)
             }
         }
         return app.buttons[fallbackLabels.first ?? identifier]
+    }
+
+    /// iPad keeps the tab bar and the sidebar in the hierarchy, so a tab identifier can match twice.
+    private func visibleMatch(_ query: XCUIElementQuery) -> XCUIElement {
+        query.allElementsBoundByIndex.first { $0.isHittable } ?? query.firstMatch
+    }
+
+    /// The UI test runner targets iPhone only, so `UIDevice` reports a phone even on the iPad Simulator.
+    var appRunsOnPad: Bool {
+        let size = app.windows.firstMatch.frame.size
+        return min(size.width, size.height) >= 700
     }
 
     var tripsTab: XCUIElement {
@@ -762,7 +773,7 @@ final class PadLayoutUITests: MilehoundUITestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        guard appRunsOnPad else { return }
         XCUIDevice.shared.orientation = .landscapeLeft
     }
 
@@ -773,6 +784,10 @@ final class PadLayoutUITests: MilehoundUITestCase {
         let vehicle = app.staticTexts["Vespa"].firstMatch
         XCTAssertTrue(vehicle.waitForExistence(timeout: uiTimeout))
         vehicle.tap()
+        // iPad lists vehicles beside a summary pane; care detail opens from its button.
+        let openCare = app.buttons["vehicles.care.open"].firstMatch
+        XCTAssertTrue(openCare.waitForExistence(timeout: uiTimeout))
+        openCare.tap()
 
         let profile = app.descendants(matching: .any)["vehicle.detail.profilePane"].firstMatch
         let tracking = app.descendants(matching: .any)["vehicle.detail.trackingPane"].firstMatch
@@ -797,7 +812,7 @@ final class PadLayoutUITests: MilehoundUITestCase {
     }
 
     private func skipUnlessPad() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "iPad layout")
+        try XCTSkipUnless(appRunsOnPad, "iPad layout")
     }
 }
 
@@ -988,6 +1003,26 @@ final class LiveMapPlannedRouteMovingUITests: LiveMapPlannedRouteUITestCase {
     }
 }
 
+/// Apple splits a median U-turn into "Turn left" and "Bear left" 20 m apart; the card names one U-turn.
+final class LiveMapPlannedRouteUTurnUITests: LiveMapPlannedRouteUITestCase {
+    override var extraLaunchArguments: [String] { ["-UITesting.plannedRouteSeed", "-UITesting.plannedRouteUTurn"] }
+
+    func testMedianUTurnShowsAsOneUTurn() throws {
+        try openLiveMap()
+        element("liveMap.destination").tap()
+        tapDestinationPlace(seedPlaceIdentifier)
+        XCTAssertTrue(element("liveMap.eta").waitForExistence(timeout: uiTimeout))
+
+        let maneuver = element("liveMap.route.maneuver")
+        XCTAssertTrue(maneuver.waitForExistence(timeout: uiTimeout))
+        let label = maneuver.label
+        XCTAssertTrue(label.contains("U-turn") || label.contains("U dönüşü"), "Card said: \(label)")
+        XCTAssertFalse(label.contains("Turn left") || label.contains("Bear left"), "Card said: \(label)")
+
+        stopRecording()
+    }
+}
+
 final class LiveMapPlannedRoutePadUITests: LiveMapPlannedRouteUITestCase {
     /// The runner can report a phone idiom on an iPad simulator; the app window cannot lie.
     private var isPad: Bool {
@@ -1111,7 +1146,7 @@ class TripDetailPanelDetentUITests: MilehoundUITestCase {
     }
 
     private func openFirstTrip() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPad keeps the details in a whole pane")
+        try XCTSkipIf(appRunsOnPad, "iPad keeps the details in a whole pane")
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
         let firstTrip = app.buttons["trips.row.first"]
         XCTAssertTrue(firstTrip.waitForExistence(timeout: uiTimeout))
@@ -1280,7 +1315,7 @@ class TripDetailToolbarPostureUITests: MilehoundUITestCase {
     }
 
     private func openFirstTrip() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        try XCTSkipIf(appRunsOnPad, "Phone-family postures")
         XCUIDevice.shared.orientation = openOrientation
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
         let firstTrip = app.buttons["trips.row.first"]
@@ -1348,7 +1383,7 @@ final class TripDetailToolbarClosedCoverUITests: TripDetailToolbarPostureUITests
     override var expectsMapButton: Bool { true }
 
     func testFullscreenMapHidesAndRestoresTheCard() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        try XCTSkipIf(appRunsOnPad, "Phone-family postures")
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
         let firstTrip = app.buttons["trips.row.first"]
@@ -1423,7 +1458,7 @@ final class TripDetailRecordingDuoUITests: LiveMapPlannedRouteUITestCase {
     }
 
     func testTripOpenedWhileRecordingKeepsBack() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        try XCTSkipIf(appRunsOnPad, "Phone-family postures")
         try startRecording()
         try openFirstTrip()
         capture("opened")
@@ -1448,7 +1483,7 @@ final class TripDetailRecordingDuoUITests: LiveMapPlannedRouteUITestCase {
     }
 
     func testTripStaysReachableWhenRecordingStops() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Phone-family postures")
+        try XCTSkipIf(appRunsOnPad, "Phone-family postures")
         try startRecording()
         try openFirstTrip()
         let stop = app.buttons["Stop"].firstMatch
@@ -1659,5 +1694,156 @@ final class RecapOffSeasonUITests: MilehoundUITestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         close.tap()
         XCTAssertFalse(app.descendants(matching: .any)["stats.premium.recap"].firstMatch.waitForExistence(timeout: 2))
+    }
+}
+
+/// `-UITesting.journalLargeSeed`: one travel journal with 150 routed trips. Covers the load,
+/// drag, selection, and full-map path on a phone that the 138-trip recording stuttered on.
+class JournalLargeUITestCase: MilehoundUITestCase {
+    override var extraLaunchArguments: [String] { ["-UITesting.journalLargeSeed"] }
+
+    let journalRow = "journal.row.AAAAAAAA-0000-4000-8000-0000000000E1"
+
+    func openLargeJournal(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout), file: file, line: line)
+        let row = app.descendants(matching: .any)[journalRow]
+        // iPad lists Travels beside Trips with no segment; the phone switches with one.
+        if !row.waitForExistence(timeout: 3) {
+            let segment = app.segmentedControls["trips.segment"]
+            XCTAssertTrue(segment.waitForExistence(timeout: uiTimeout), file: file, line: line)
+            let travels = segment.buttons["Travels"]
+            travels.tap()
+            // A tap while the seeded store is still settling can be dropped; select again.
+            for _ in 0..<2 where !row.waitForExistence(timeout: 5) {
+                travels.tap()
+            }
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: uiTimeout), file: file, line: line)
+        row.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["journal.map"].waitForExistence(timeout: uiTimeout),
+            "The MapKit travel map is on screen",
+            file: file,
+            line: line
+        )
+    }
+
+    func member(_ index: Int) -> String {
+        "journal.member.AAAAAAAA-0000-4000-8000-\(String(format: "%012X", index))"
+    }
+}
+
+final class JournalLargeUITests: JournalLargeUITestCase {
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipIf(appRunsOnPad, "Phone sheet; the iPad corner card has JournalPadUITests")
+    }
+
+    func testLargeJournalSheetDragsListsAndSelects() throws {
+        openLargeJournal()
+        let grabber = app.descendants(matching: .any)["journal.sheet.grabber"]
+        XCTAssertTrue(grabber.waitForExistence(timeout: uiTimeout))
+        let restingTop = grabber.frame.minY
+
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -360)))
+        let newest = app.descendants(matching: .any)[member(0)]
+        XCTAssertTrue(newest.waitForExistence(timeout: uiTimeout), "Pulling the sheet up lists the trips")
+        XCTAssertLessThan(grabber.frame.minY, restingTop - 100, "The sheet snapped to the list detent")
+
+        let second = app.descendants(matching: .any)[member(1)]
+        XCTAssertTrue(second.waitForExistence(timeout: uiTimeout))
+        second.tap()
+        // Rapid re-selection must settle on the last tap and leave the app responsive.
+        newest.tap()
+        second.tap()
+        XCTAssertTrue(second.isHittable)
+
+        let top = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 360)))
+        XCTAssertTrue(newest.waitForNonExistence(timeout: uiTimeout), "Pulling down returns to the summary")
+    }
+
+    func testLargeJournalExpandsMapAndReturns() throws {
+        openLargeJournal()
+        let expand = app.buttons["Expand map"]
+        XCTAssertTrue(expand.waitForExistence(timeout: uiTimeout))
+        expand.tap()
+        let grabber = app.descendants(matching: .any)["journal.sheet.grabber"]
+        XCTAssertTrue(grabber.waitForNonExistence(timeout: uiTimeout) || !grabber.isHittable)
+
+        let collapse = app.buttons["Show details"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: uiTimeout))
+        collapse.tap()
+        XCTAssertTrue(grabber.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(app.buttons["Expand map"].waitForExistence(timeout: uiTimeout))
+    }
+
+    func testLargeJournalSheetDragTiming() throws {
+        openLargeJournal()
+        let grabber = app.descendants(matching: .any)["journal.sheet.grabber"]
+        XCTAssertTrue(grabber.waitForExistence(timeout: uiTimeout))
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTClockMetric()], options: options) {
+            let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -360)))
+            let up = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            up.press(forDuration: 0.05, thenDragTo: up.withOffset(CGVector(dx: 0, dy: 360)))
+        }
+    }
+}
+
+/// iPad keeps the travel card in the bottom-trailing corner at 44% of the width,
+/// portrait (stacked) and landscape (floating panel), with 150 routed trips behind it.
+final class JournalPadUITests: JournalLargeUITestCase {
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipUnless(appRunsOnPad, "iPad layout")
+    }
+
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try super.tearDownWithError()
+    }
+
+    func testPadCornerCardPortraitAndLandscape() throws {
+        XCUIDevice.shared.orientation = .portrait
+        openLargeJournal()
+        try assertCornerCardOpensAndCloses()
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try assertCornerCardOpensAndCloses()
+    }
+
+    private func assertCornerCardOpensAndCloses(file: StaticString = #filePath, line: UInt = #line) throws {
+        let card = app.descendants(matching: .any)["journal.floatingCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: uiTimeout), file: file, line: line)
+        let window = app.windows.firstMatch.frame
+        // Let a rotation settle before reading frames.
+        let settled = expectation(for: NSPredicate { _, _ in
+            let frame = card.frame
+            return frame.maxX <= window.maxX + 0.5 && frame.width < window.width * 0.6
+        }, evaluatedWith: nil)
+        wait(for: [settled], timeout: uiTimeout)
+
+        let frame = card.frame
+        XCTAssertEqual(frame.width / window.width, 0.44, accuracy: 0.03, "Card is 44% of the width", file: file, line: line)
+        XCTAssertGreaterThan(frame.minX, window.midX - 1, "Card sits on the trailing side", file: file, line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, window.maxY, "Card stays on screen", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.minY, window.minY, file: file, line: line)
+
+        let expand = app.descendants(matching: .any)["journal.cornerCard.expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: uiTimeout), file: file, line: line)
+        expand.tap()
+        let member = app.descendants(matching: .any)["journal.cornerCard.member"].firstMatch
+        XCTAssertTrue(member.waitForExistence(timeout: uiTimeout), "Opening lists the trips", file: file, line: line)
+        XCTAssertLessThanOrEqual(card.frame.maxY, window.maxY, "Open card stays on screen", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(card.frame.minY, window.minY, file: file, line: line)
+
+        let collapse = app.descendants(matching: .any)["journal.cornerCard.collapse"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: uiTimeout), file: file, line: line)
+        collapse.tap()
+        XCTAssertTrue(member.waitForNonExistence(timeout: uiTimeout), file: file, line: line)
     }
 }

@@ -18,6 +18,8 @@ enum MilehoundQueryTopic: String, CaseIterable, Sendable, Codable {
     case lastFillUp
     case nextService
     case fuelRange
+    /// Estimated fuel cost of the trips themselves (same figure as Stats), optionally commute only.
+    case tripCost
 
     static let expenseTopics: [MilehoundQueryTopic] = [
         .expenseTotal, .expenseByCategory, .expenseCategoryShare, .fuelSpend, .costPerKm,
@@ -26,6 +28,14 @@ enum MilehoundQueryTopic: String, CaseIterable, Sendable, Codable {
     ]
 
     var isExpenseTopic: Bool { Self.expenseTopics.contains(self) }
+
+    /// Topics answered from trips, where a trip scope (commute, category) applies.
+    var isTripTopic: Bool {
+        switch self {
+        case .distance, .tripCount, .tripCost: true
+        default: false
+        }
+    }
 
     /// Period does not change the answer (status questions).
     var ignoresPeriod: Bool {
@@ -92,27 +102,76 @@ enum MilehoundQueryPeriod: String, CaseIterable, Sendable, Codable {
     }
 }
 
+/// One calendar month named in a question ("Mart", "March 2025"). Overrides `period`.
+struct MilehoundQueryMonth: Sendable, Hashable, Codable {
+    var year: Int
+    var month: Int
+
+    func interval(calendar: Calendar) -> DateInterval? {
+        NaturalDateVocabulary.monthInterval(year: year, month: month, calendar: calendar)
+    }
+
+    var previous: MilehoundQueryMonth {
+        month == 1 ? MilehoundQueryMonth(year: year - 1, month: 12) : MilehoundQueryMonth(year: year, month: month - 1)
+    }
+}
+
+/// Which trips a trip topic counts.
+enum MilehoundTripScope: Sendable, Hashable {
+    case all
+    /// Trips in one user category (`UserCategory.storageKey`).
+    case category(String)
+    /// Home ↔ Work trips; falls back to the Business category without saved Home and Work.
+    case commute
+}
+
 struct MilehoundQuery: Sendable, Hashable {
     var topic: MilehoundQueryTopic
     var period: MilehoundQueryPeriod
     var vehicleID: UUID?
     var expenseCategoryRaw: String?
+    var month: MilehoundQueryMonth?
+    var tripScope: MilehoundTripScope
 
     init(
         topic: MilehoundQueryTopic,
         period: MilehoundQueryPeriod = .thisMonth,
         vehicleID: UUID? = nil,
-        expenseCategoryRaw: String? = nil
+        expenseCategoryRaw: String? = nil,
+        month: MilehoundQueryMonth? = nil,
+        tripScope: MilehoundTripScope = .all
     ) {
         self.topic = topic
         self.period = period
         self.vehicleID = vehicleID
         self.expenseCategoryRaw = expenseCategoryRaw
+        self.month = month
+        self.tripScope = tripScope
     }
 
     var expenseCategory: VehicleExpenseCategory? {
         expenseCategoryRaw.flatMap(VehicleExpenseCategory.init(rawValue:))
     }
+
+    /// The window every answer uses: the named month, else the period.
+    func interval(now: Date, calendar: Calendar = .current) -> DateInterval {
+        if let month, let window = month.interval(calendar: calendar) { return window }
+        return period.interval(now: now, calendar: calendar)
+    }
+
+    /// Same-length window just before `interval`. Nil for all time.
+    func previousInterval(now: Date, calendar: Calendar = .current) -> DateInterval? {
+        if let month { return month.previous.interval(calendar: calendar) }
+        return period.previousInterval(now: now, calendar: calendar)
+    }
+}
+
+/// How a commute answer picked its trips, so the sentence can say so.
+enum MilehoundScopeBasis: Sendable, Equatable {
+    /// Saved Home and Work places.
+    case savedPlaces
+    /// No saved Home and Work: trips in the Business category.
+    case businessCategory
 }
 
 /// Numbers only. Words are added on the main actor by `MilehoundQueryFormatter`.
@@ -148,9 +207,13 @@ struct MilehoundQueryAnswer: Sendable, Equatable {
     var primary: Value?
     var secondary: Value?
     var rows: [Row] = []
+    /// Third figure, used by trip cost (distance after cost and trip count).
+    var tertiary: Value?
     var vehicleName: String?
     /// Status topics need setup first (tank size, a full fill, a schedule).
     var needsSetup = false
+    /// Commute answers: which trips were counted.
+    var scopeBasis: MilehoundScopeBasis?
 
     var isEmpty: Bool { primary == nil && rows.isEmpty }
 }

@@ -60,12 +60,9 @@ struct ManeuverGlyphGeometry: Equatable {
         let bendEnd = p(pivot.x + direction.x * 0.12, pivot.y + direction.y * 0.12)
         let end = p(pivot.x + direction.x * reach, pivot.y + direction.y * reach)
         let route = line(entry, bendStart) + quad(bendStart, pivot, bendEnd).dropFirst() + line(bendEnd, end).dropFirst()
-        var roads = [line(pivot, p(pivot.x, 0.06))]
-        if sharpness == .normal {
-            // A crossroads: the road to the other side too, so "which one" has an answer.
-            roads.append(line(pivot, p(0.06, pivot.y)))
-        }
-        return ManeuverGlyphGeometry(roads: roads, route: Array(route))
+        // Only the road ahead is drawn as context. MapKit does not say whether the junction is a
+        // crossroads or a T, so no arm to the other side is invented.
+        return ManeuverGlyphGeometry(roads: [line(pivot, p(pivot.x, 0.06))], route: Array(route))
     }
 
     private static func keep() -> ManeuverGlyphGeometry {

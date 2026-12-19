@@ -7,6 +7,10 @@ struct LastTripWidgetEntry: TimelineEntry {
     let payload: PremiumWidgetPayload
     let recording: RecordingControlBridge.RecordingWidgetSnapshot
 
+    var relevance: TimelineEntryRelevance? {
+        TimelineEntryRelevance(score: payload.lastTripRelevanceScore(isRecording: recording.showsRecordingControls))
+    }
+
     static func current(at date: Date = Date()) -> LastTripWidgetEntry {
         LastTripWidgetEntry(
             date: date,

@@ -28,6 +28,12 @@ struct StartTripRecordingIntent: LiveActivityIntent {
     @Parameter(title: "shortcut.start.vehicle")
     var vehicle: VehicleEntity
 
+    init() {}
+
+    init(vehicle: VehicleEntity) {
+        self.vehicle = vehicle
+    }
+
     static var parameterSummary: some ParameterSummary {
         Summary("Start trip \(\.$vehicle)")
     }

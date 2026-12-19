@@ -48,7 +48,9 @@ struct TurnScenario {
     /// - Parameters:
     ///   - legs: polylines in metres; each leg starts where the previous ended.
     ///   - instructions: one per junction between legs (legs.count - 1), Apple-style.
-    init(legs: [[(Double, Double)]], instructions: [String], spacing: Double = 2) {
+    ///   - mergesUTurns: fold a split median U-turn like `PlannedRouteStore.steps(_:)` does for MapKit.
+    ///     `corners` then follow the merged steps.
+    init(legs: [[(Double, Double)]], instructions: [String], spacing: Double = 2, mergesUTurns: Bool = false) {
         precondition(instructions.count == legs.count - 1)
         var stepLines: [[CLLocationCoordinate2D]] = []
         var stepLengths: [Double] = []
@@ -92,6 +94,22 @@ struct TurnScenario {
         corners = zip(cornerAlong, instructions).enumerated().map { offset, pair in
             let words = ManeuverClassifier.folded(pair.1).split(separator: " ").map(String.init)
             return Corner(along: pair.0, side: ManeuverClassifier.side(in: words), stepIndex: offset + 1)
+        }
+        if mergesUTurns {
+            var index = 1
+            var cornerIndex = 0
+            while index + 2 < steps.count {
+                if let side = ManeuverMerge.uTurnSide(steps[index], steps[index + 1]) {
+                    corners[cornerIndex].side = side
+                    corners.remove(at: cornerIndex + 1)
+                    for later in corners.indices.dropFirst(cornerIndex + 1) { corners[later].stepIndex -= 1 }
+                    steps = Array(steps[..<index])
+                        + ManeuverMerge.mergingUTurns(Array(steps[index...(index + 2)]))
+                        + Array(steps[(index + 3)...])
+                }
+                index += 1
+                cornerIndex += 1
+            }
         }
         let coordinates = path.map { Self.coordinate($0.east, $0.north) }
         route = DrivingRoute(
@@ -416,6 +434,35 @@ final class TurnScenarioReplayTests: XCTestCase {
             XCTAssertEqual(frame.kind, .keep(.right), "at \(Int(frame.trueAlong)) m")
         }
         XCTAssertFalse(run.frames.contains { $0.missedTurn })
+    }
+
+    /// A median gap: Apple says "Turn left", then "Bear left" 20 m on. Folded, the card shows one U-turn
+    /// all the way in, fires one moment, never calls a miss, and then names the right turn after it.
+    func testMedianUTurnShowsOneUTurn() async {
+        let scenario = TurnScenario(
+            legs: [
+                [(0, 0), (0, 300)],
+                [(0, 300), (-20, 300)],
+                [(-20, 300), (-20, 100)],
+                [(-20, 100), (-220, 100)],
+            ],
+            instructions: ["Turn left", "Bear left", "Turn right"],
+            mergesUTurns: true
+        )
+        XCTAssertEqual(scenario.route.steps.count, 4, "silent start, U-turn, right turn, arrival")
+        XCTAssertEqual(scenario.corners.map(\.side), [.left, .right])
+        var noise = SeededNoise(seed: 17)
+        let run = await drive(scenario, speed: 6, offsets: { _, _, _ in (noise.next(-3...3), noise.next(-3...3)) })
+        let approaching = run.frames.filter { $0.trueAlong > 40 && $0.trueAlong < 280 }
+        XCTAssertFalse(approaching.isEmpty)
+        for frame in approaching {
+            XCTAssertEqual(frame.kind, .uTurn(.left), "at \(Int(frame.trueAlong)) m")
+        }
+        assertShowsTheRealNextTurn(scenario, run.frames)
+        assertOneMomentPerJunction(run.frames)
+        assertStepsNeverGoBack(run.frames)
+        XCTAssertFalse(run.frames.contains { $0.missedTurn }, "the U-turn was taken as a missed turn")
+        XCTAssertEqual(run.provider.callCount, 1, "no reroute on the correct road")
     }
 
     // MARK: Recorded drives

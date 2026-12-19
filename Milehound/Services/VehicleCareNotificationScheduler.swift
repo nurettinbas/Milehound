@@ -194,6 +194,7 @@ enum VehicleCareNotificationScheduler {
         content.title = L10n.string("vehicles.care.notification.title")
         content.body = kmBody(vehicleName: vehicleName, title: title, decision: decision)
         content.sound = .default
+        content.apply(.vehicleCare)
         content.userInfo = [
             actionUserInfoKey: openVehicleCareAction,
             vehicleIDUserInfoKey: vehicleID.uuidString,
@@ -229,6 +230,7 @@ enum VehicleCareNotificationScheduler {
         content.title = L10n.string("vehicles.care.notification.title")
         content.body = body(for: stage, vehicleName: plan.vehicleName, title: plan.title)
         content.sound = .default
+        content.apply(.vehicleCare)
         // Omit inboxRecorded so AppDelegate enqueues into the in-app inbox on present/tap.
         content.userInfo = [
             actionUserInfoKey: openVehicleCareAction,
@@ -297,7 +299,7 @@ enum VehicleCareNotificationScheduler {
     /// is saved — never while recording — and needs a tank size plus a full fill.
     @MainActor
     static func evaluateLowFuel(for vehicleID: UUID) {
-        guard !TripRecordingService.sessionIsActive else { return }
+        guard AppSettings.shared.lowFuelReminderEnabled, !TripRecordingService.sessionIsActive else { return }
         guard !UITestSupport.isUnitTesting, !UITestSupport.isEnabled else { return }
         Task { @MainActor in
             guard let insight = await MilehoundQueryEngine.shared.fuelInsight(vehicleID: vehicleID),
@@ -328,9 +330,7 @@ enum VehicleCareNotificationScheduler {
             content.body = String(format: L10n.string("vehicles.fuel_status.notification.body"), vehicleName)
         }
         content.sound = .default
-        content.interruptionLevel = .active
-        content.relevanceScore = 0.7
-        content.threadIdentifier = "milehound.care.\(vehicleID.uuidString)"
+        content.apply(.vehicleCare)
         content.userInfo = [
             actionUserInfoKey: openVehicleCareAction,
             vehicleIDUserInfoKey: vehicleID.uuidString,

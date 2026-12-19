@@ -1225,6 +1225,9 @@ final class TripRecordingService {
             VehicleCareNotificationScheduler.evaluateLowFuel(for: savedVehicleID)
         }
         TripStore.syncWidgetWeekDistance(in: modelContext)
+        if !UITestSupport.shouldSkipExternalEffects {
+            WeeklyDigestNotificationScheduler.reschedule(in: modelContext)
+        }
         syncExternalState(force: true)
         if !UITestSupport.shouldSkipExternalEffects {
             WidgetCenter.shared.reloadAllTimelines()

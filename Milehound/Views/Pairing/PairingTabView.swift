@@ -120,6 +120,7 @@ struct PairingTabView: View {
                     navigationPath.append(VehicleNavDestination.detail(vehicle.id))
                 }
                 .milehoundProminentButton()
+                .accessibilityIdentifier("vehicles.care.open")
             }
             Spacer(minLength: 0)
         }

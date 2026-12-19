@@ -13,6 +13,8 @@ enum ExportService {
         let category: String
         let estimatedFuelCost: Double?
         let dynamicFuelCost: Double?
+        /// Same title as the list (`TripTitleBuilder`). Optional so older exports still decode.
+        let title: String?
         let points: [ExportPoint]
     }
 
@@ -38,6 +40,7 @@ enum ExportService {
         let displayStartName: String
         let displayEndName: String
         let routeSummary: String
+        let title: String
         let kmlName: String
         let points: [ExportPoint]
     }
@@ -53,7 +56,8 @@ enum ExportService {
         places: [SavedPlace],
         privacyRadius: Double
     ) -> [TripExportSnapshot] {
-        trips.map { trip in
+        let anchors = CommuteAnchors(places: places)
+        return trips.map { trip in
             let points = trip.sortedPoints.map { point in
                 let coordinate = blurCoordinates
                     ? PlaceMatchingService.blurredCoordinate(point.coordinate)
@@ -84,6 +88,7 @@ enum ExportService {
                     places: places,
                     privacyRadius: privacyRadius
                 ),
+                title: TripTitleBuilder.displayTitle(for: trip, anchors: anchors),
                 kmlName: DateFormatters.tripDate.string(from: trip.startedAt),
                 points: points
             )
@@ -128,6 +133,7 @@ enum ExportService {
                 category: snapshot.categoryRaw,
                 estimatedFuelCost: snapshot.estimatedFuelCost,
                 dynamicFuelCost: snapshot.dynamicFuelCost,
+                title: snapshot.title,
                 points: snapshot.points
             )
         }
@@ -142,7 +148,8 @@ enum ExportService {
     }
 
     nonisolated static func exportCSV(snapshots: [TripExportSnapshot]) -> String {
-        var lines = ["id,startedAt,endedAt,distanceKm,start,end,category,note,fuelCost,dynamicFuelCost"]
+        // `title` is last so readers that index the older columns keep working.
+        var lines = ["id,startedAt,endedAt,distanceKm,start,end,category,note,fuelCost,dynamicFuelCost,title"]
         let formatter = ISO8601DateFormatter()
         for snapshot in snapshots {
             let distanceKm = String(format: "%.2f", snapshot.distanceMeters / 1000)
@@ -158,7 +165,8 @@ enum ExportService {
                 snapshot.categoryRaw,
                 csvEscape(snapshot.note ?? ""),
                 fuel,
-                dynamicFuel
+                dynamicFuel,
+                csvEscape(snapshot.title)
             ].joined(separator: ",")
             lines.append(row)
         }
@@ -257,6 +265,7 @@ enum ExportService {
             displayStartName: trip.displayStartName,
             displayEndName: trip.displayEndName,
             routeSummary: "\(trip.displayStartName) → \(trip.displayEndName)",
+            title: TripTitleBuilder.displayTitle(for: trip),
             kmlName: DateFormatters.tripDate.string(from: trip.startedAt),
             points: points
         )

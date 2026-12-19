@@ -216,15 +216,27 @@ struct TravelJournalDetailView: View {
     @Query private var places: [SavedPlace]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var cameraBox = TripDetailMapCameraBox()
     @State private var selectedTripID: UUID?
-    @State private var overlays: [TravelJournalRouteOverlay] = []
-    @State private var selectedSegments: [TripDetailRevealedRouteSegment] = []
-    @State private var fitCoordinates: [CLLocationCoordinate2D] = []
+    /// Background routes. Rebuilt only when the members, palette, or scheme change.
+    @State private var routeModel: TravelJournalRouteModel = .empty
+    /// Full display samples per member, kept so a selection never reloads every route.
+    @State private var routeSamples: [UUID: [[RouteSample]]] = [:]
+    @State private var selectedRoute: TravelJournalSelectedRoute?
+    @State private var selectedFallbackColor: UIColor = .systemBlue
+    /// Bounds the camera frames: the selected route, or every route.
+    @State private var fitRect: MKMapRect = .null
+    @State private var fitRequest: TravelJournalMapFitRequest?
+    @State private var fitVersion = 0
+    /// Members, newest first. Cached so drags and re-renders do not sort the journal again.
+    @State private var memberTrips: [Trip] = []
+    @State private var memberDayGroups: [TravelJournalDayGroup] = []
+    @State private var cachedWindowInsets: UIEdgeInsets?
     @State private var isMapExpanded = false
     @State private var isMapExpandTransitioning = false
+    @State private var refitAfterTransition = false
     @State private var panelDetent: TravelJournalPanelDetent = .compact
-    @State private var dragTranslation: CGFloat = 0
+    /// Live grabber drag. Read only by the sheet frame, so a drag never re-renders this view.
+    @State private var drag = TravelJournalDragBox()
     @State private var panelRisen = false
     @State private var editorDraft: TravelJournalEditorDraft?
     @State private var mapStyleOverride: TripDetailMapStyle?
@@ -243,8 +255,22 @@ struct TravelJournalDetailView: View {
     @State private var coverExpandedLimit: CGFloat = 0
     @State private var coverHeaderBottom: CGFloat?
 
-    private var members: [Trip] {
-        journal.trips.filter { $0.endedAt != nil }.sorted { $0.startedAt > $1.startedAt }
+    private var members: [Trip] { memberTrips }
+
+    private func refreshMembers() {
+        let trips = journal.trips.filter { $0.endedAt != nil }.sorted { $0.startedAt > $1.startedAt }
+        memberTrips = trips
+        memberDayGroups = TravelJournalDayGroup.groups(for: trips)
+    }
+
+    private var routeKey: TravelJournalRouteKey {
+        TravelJournalRouteKey(
+            journalID: journal.id,
+            tripCount: journal.tripCount,
+            memberCount: memberTrips.count,
+            scheme: colorScheme,
+            palette: AppSettings.shared.shellPalette.rawValue
+        )
     }
 
     private var mapStyle: TripDetailMapStyle {
@@ -277,11 +303,14 @@ struct TravelJournalDetailView: View {
             .task(id: journal.id) {
                 await playPanelEntrance()
             }
-            .onChange(of: selectedTripID) { _, _ in
-                Task { await loadRoutes() }
-            }
             .onChange(of: journal.tripCount) { _, _ in
-                Task { await loadRoutes() }
+                refreshMembers()
+            }
+            .task(id: routeKey) {
+                await loadBackgroundRoutes()
+            }
+            .task(id: SelectionKey(tripID: selectedTripID, modelKey: routeModel.key)) {
+                await updateSelection()
             }
             .onChange(of: panelDetent) { _, _ in
                 scheduleMapRefit(delayMilliseconds: 120)
@@ -335,7 +364,7 @@ struct TravelJournalDetailView: View {
     @ViewBuilder
     private func mapAndPanel(in geometry: GeometryProxy) -> some View {
         let mapPeek = mapTopChromePoints + 24
-        let panelHeight = livePanelHeight(
+        let panelHeight = restingPanelHeight(
             containerHeight: geometry.size.height,
             mapPeek: mapPeek
         )
@@ -365,13 +394,8 @@ struct TravelJournalDetailView: View {
             pullUpJournalSheet(in: geometry, cardWidth: nil)
         } else {
             ZStack(alignment: .bottom) {
-                TravelJournalMapLayer(
-                    style: mapStyle,
-                    overlays: overlays,
-                    selectedSegments: selectedSegments,
-                    cameraBox: cameraBox
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                journalMap
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 editPanel(
                     height: panelHeight,
@@ -391,13 +415,36 @@ struct TravelJournalDetailView: View {
     }
 
     private var journalMap: some View {
-        TravelJournalMapLayer(
+        TravelJournalMapKitView(
             style: mapStyle,
-            overlays: overlays,
-            selectedSegments: selectedSegments,
-            cameraBox: cameraBox
+            model: routeModel,
+            bucketColors: bucketUIColors,
+            colorsKey: colorsKey,
+            selected: selectedRoute,
+            selectedFallbackColor: selectedFallbackColor,
+            fit: fitRequest
+        )
+        .equatable()
+        .glassMapTopEdgeHidden()
+    }
+
+    private var bucketColors: [Color] {
+        StatsChartTheme.sliceColors(
+            durationStyle: false,
+            palette: AppSettings.shared.shellPalette,
+            scheme: colorScheme
         )
     }
+
+    private var bucketUIColors: [UIColor] {
+        bucketColors.map { UIColor($0) }
+    }
+
+    private var colorsKey: String {
+        "\(AppSettings.shared.shellPalette.rawValue)-\(colorScheme == .dark ? "dark" : "light")"
+    }
+
+
 
     /// Closed cover, landscape. Same pull-up sheet as the phone, at the corner width.
     /// It arrives as the summary. Pulling the grabber up lists the trips and can fill the screen.
@@ -423,14 +470,16 @@ struct TravelJournalDetailView: View {
         let topLimit = headerBottom + 8
         let compactCard = coverCompactHeight
         let expandedHeight = max(compactCard + 1, geometry.size.height - topLimit - bottomInset)
-        let dragging = abs(dragTranslation) > 0.5
         let base = cornerCardExpanded ? expandedHeight : compactCard
-        let liveHeight = min(
-            max(base - dragTranslation, compactCard - TravelJournalPanelLayout.rubberBand),
-            expandedHeight + TravelJournalPanelLayout.rubberBand
-        )
-        let card = coverCornerCard
-            .frame(width: width, height: liveHeight, alignment: .top)
+        let card = TravelJournalLiveHeight(
+            drag: drag,
+            base: base,
+            lower: compactCard - TravelJournalPanelLayout.rubberBand,
+            upper: expandedHeight + TravelJournalPanelLayout.rubberBand,
+            width: width
+        ) {
+            coverCornerCard
+        }
             .padding(.bottom, bottomInset)
             .padding(.trailing, anchorsTrailing ? GlassTokens.TravelCornerCardMetrics.tabGap : 0)
             .padding(.leading, anchorsTrailing ? 0 : GlassTokens.TravelCornerCardMetrics.tabGap)
@@ -438,7 +487,7 @@ struct TravelJournalDetailView: View {
             .offset(y: panelRisen ? 0 : 28)
             .opacity(panelRisen && !isMapExpanded ? 1 : 0)
             .animation(reduceMotion ? nil : MilehoundMotion.sheetRise, value: panelRisen)
-            .animation(reduceMotion || dragging ? nil : MilehoundMotion.sheetRise, value: cornerCardExpanded)
+            .animation(reduceMotion ? nil : MilehoundMotion.sheetRise, value: cornerCardExpanded)
             .animation(reduceMotion ? nil : mapExpandAnimation, value: isMapExpanded)
             .allowsHitTesting(panelVisible && !isMapExpanded)
 
@@ -505,6 +554,7 @@ struct TravelJournalDetailView: View {
         return TravelJournalEditPanel(
             journal: journal,
             trips: members,
+            dayGroups: memberDayGroups,
             selectedTripID: selectedTripID,
             places: places,
             restHeight: 0,
@@ -516,8 +566,8 @@ struct TravelJournalDetailView: View {
             onRemoveTrip: removeFromJournal,
             onEdit: { editorDraft = .edit(journal) },
             onToggleExpanded: toggleCornerCard,
-            onGrabberDragChanged: { translation in
-                dragTranslation = translation
+            onGrabberDragChanged: { [drag] translation in
+                drag.translation = translation
             },
             onGrabberDragEnded: { predicted in
                 snapCornerCard(predictedTranslation: predicted)
@@ -550,7 +600,7 @@ struct TravelJournalDetailView: View {
         MilehoundHaptics.selection()
         withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
             cornerCardExpanded.toggle()
-            dragTranslation = 0
+            drag.translation = 0
         }
     }
 
@@ -573,7 +623,7 @@ struct TravelJournalDetailView: View {
         }
         withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
             cornerCardExpanded = next
-            dragTranslation = 0
+            drag.translation = 0
         }
     }
 
@@ -602,25 +652,20 @@ struct TravelJournalDetailView: View {
         let resolvedWidth = padCorner
             ? TravelJournalPadCardMetrics.width(screenWidth: geometry.size.width)
             : cardWidth
-        let dragging = abs(dragTranslation) > 0.5
         let expanded = panelDetent == .expanded
         let base = expanded ? expandedHeight : compactCard
-        let liveHeight = min(
-            max(base - dragTranslation, compactCard - TravelJournalPanelLayout.rubberBand),
-            expandedHeight + TravelJournalPanelLayout.rubberBand
-        )
         let alignment: Alignment = resolvedWidth == nil
             ? .bottom
             : (anchorsTrailing ? .bottomTrailing : .bottomLeading)
-        let card = Group {
-            if let resolvedWidth {
-                floatingJournalCard
-                    .frame(width: resolvedWidth, height: max(liveHeight, 1), alignment: .top)
-            } else {
-                floatingJournalCard
-                    .frame(maxWidth: .infinity, alignment: .top)
-                    .frame(height: max(liveHeight, 1), alignment: .top)
-            }
+        let card = TravelJournalLiveHeight(
+            drag: drag,
+            base: base,
+            lower: compactCard - TravelJournalPanelLayout.rubberBand,
+            upper: expandedHeight + TravelJournalPanelLayout.rubberBand,
+            width: resolvedWidth
+        ) {
+            floatingJournalCard
+                .frame(maxWidth: resolvedWidth == nil ? .infinity : nil, alignment: .top)
         }
             .padding(.bottom, bottomInset)
             .padding(.horizontal, resolvedWidth == nil ? 16 : 0)
@@ -630,7 +675,7 @@ struct TravelJournalDetailView: View {
             .offset(y: panelRisen ? 0 : 28)
             .opacity(panelVisible ? 1 : 0)
             .animation(reduceMotion ? nil : MilehoundMotion.sheetRise, value: panelRisen)
-            .animation(reduceMotion || dragging ? nil : MilehoundMotion.sheetRise, value: panelDetent)
+            .animation(reduceMotion ? nil : MilehoundMotion.sheetRise, value: panelDetent)
             .allowsHitTesting(panelVisible)
 
         return ZStack {
@@ -663,6 +708,7 @@ struct TravelJournalDetailView: View {
         return TravelJournalEditPanel(
             journal: journal,
             trips: members,
+            dayGroups: memberDayGroups,
             selectedTripID: selectedTripID,
             places: places,
             restHeight: 0,
@@ -674,8 +720,8 @@ struct TravelJournalDetailView: View {
             onRemoveTrip: removeFromJournal,
             onEdit: { editorDraft = .edit(journal) },
             onToggleExpanded: { togglePanelDetent() },
-            onGrabberDragChanged: { translation in
-                dragTranslation = translation
+            onGrabberDragChanged: { [drag] translation in
+                drag.translation = translation
             },
             onGrabberDragEnded: { predicted in
                 snapFloatingCard(predictedTranslation: predicted)
@@ -716,7 +762,7 @@ struct TravelJournalDetailView: View {
         }
         withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
             panelDetent = next
-            dragTranslation = 0
+            drag.translation = 0
         }
     }
 
@@ -730,6 +776,7 @@ struct TravelJournalDetailView: View {
         return TravelJournalEditPanel(
             journal: journal,
             trips: members,
+            dayGroups: memberDayGroups,
             selectedTripID: selectedTripID,
             places: places,
             restHeight: geometry.size.height,
@@ -774,18 +821,27 @@ struct TravelJournalDetailView: View {
         leadingInset: CGFloat = 0
     ) -> some View {
         let resolvedLeading = embedded ? 0 : leadingInset
+        let bounds = panelBounds(containerHeight: containerHeight, mapPeek: mapPeek)
         return HStack(alignment: .bottom, spacing: 0) {
             if resolvedLeading > 0 {
                 Color.clear
                     .frame(width: resolvedLeading, height: 0)
                     .allowsHitTesting(false)
             }
+            TravelJournalLiveHeight(
+                drag: drag,
+                base: height,
+                lower: bounds.compact - TravelJournalPanelLayout.rubberBand,
+                upper: bounds.expanded + TravelJournalPanelLayout.rubberBand,
+                width: nil
+            ) {
             TravelJournalEditPanel(
                 journal: journal,
                 trips: members,
+                dayGroups: memberDayGroups,
                 selectedTripID: selectedTripID,
                 places: places,
-                restHeight: height,
+                restHeight: 0,
                 isExpanded: panelDetent == .expanded,
                 reduceMotion: reduceMotion,
                 onSelectTrip: { selectedTripID = $0 },
@@ -793,8 +849,8 @@ struct TravelJournalDetailView: View {
                 onRemoveTrip: removeFromJournal,
                 onEdit: { editorDraft = .edit(journal) },
                 onToggleExpanded: { togglePanelDetent() },
-                onGrabberDragChanged: { translation in
-                    dragTranslation = translation
+                onGrabberDragChanged: { [drag] translation in
+                    drag.translation = translation
                 },
                 onGrabberDragEnded: { predicted in
                     snapPanel(
@@ -804,7 +860,7 @@ struct TravelJournalDetailView: View {
                     )
                 }
             )
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background {
                 AtmosphericBackground(style: .lightweight)
             }
@@ -817,6 +873,7 @@ struct TravelJournalDetailView: View {
                     style: .continuous
                 )
             )
+            }
         }
         .offset(y: embedded || panelVisible ? 0 : height + 24)
         .opacity(embedded || panelVisible ? 1 : 0)
@@ -833,8 +890,10 @@ struct TravelJournalDetailView: View {
     private func playPanelEntrance() async {
         panelRisen = false
         panelDetent = .compact
-        dragTranslation = 0
-        await loadRoutes()
+        drag.translation = 0
+        refreshMembers()
+        // The sheet rises at once. Routes load beside it (`loadBackgroundRoutes`).
+        await Task.yield()
         withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
             panelRisen = true
         }
@@ -861,10 +920,10 @@ struct TravelJournalDetailView: View {
         pinsTravelSheetToDuo ? 220 : TravelJournalPanelLayout.compactMinimum
     }
 
-    private func livePanelHeight(containerHeight: CGFloat, mapPeek: CGFloat) -> CGFloat {
-        TravelJournalPanelLayout.draggedHeight(
-            detent: panelDetent,
-            translation: dragTranslation,
+    /// Sheet height at rest. The live drag is added by `TravelJournalLiveHeight`.
+    private func restingPanelHeight(containerHeight: CGFloat, mapPeek: CGFloat) -> CGFloat {
+        TravelJournalPanelLayout.height(
+            for: panelDetent,
             containerHeight: containerHeight,
             mapPeek: mapPeek,
             compactFraction: duoCompactFraction,
@@ -873,11 +932,25 @@ struct TravelJournalDetailView: View {
         )
     }
 
+    private func panelBounds(containerHeight: CGFloat, mapPeek: CGFloat) -> (compact: CGFloat, expanded: CGFloat) {
+        let compact = TravelJournalPanelLayout.compactHeight(
+            containerHeight: containerHeight,
+            fraction: duoCompactFraction,
+            minimum: duoCompactFloor
+        )
+        let expanded = TravelJournalPanelLayout.expandedHeight(
+            containerHeight: containerHeight,
+            mapPeek: mapPeek,
+            fraction: duoExpandedFraction
+        )
+        return (compact, expanded)
+    }
+
     private func togglePanelDetent() {
         MilehoundHaptics.selection()
         withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
             panelDetent = panelDetent == .compact ? .expanded : .compact
-            dragTranslation = 0
+            drag.translation = 0
         }
     }
 
@@ -900,7 +973,7 @@ struct TravelJournalDetailView: View {
         }
         withAnimation(reduceMotion ? nil : MilehoundMotion.sheetRise) {
             panelDetent = next
-            dragTranslation = 0
+            drag.translation = 0
         }
     }
 
@@ -915,13 +988,20 @@ struct TravelJournalDetailView: View {
             return
         }
         isMapExpandTransitioning = true
+        refitAfterTransition = false
         withAnimation(motion) {
             isMapExpanded = expanding
         }
-        scheduleMapRefit(delayMilliseconds: 40)
+        // One camera move for the whole transition. Size changes while the panel moves
+        // are held back and settled once it stops, so two animations never overlap.
+        scheduleMapRefit(delayMilliseconds: 40, duringTransition: true)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(expanding ? 1400 : 1100))
             isMapExpandTransitioning = false
+            if refitAfterTransition {
+                refitAfterTransition = false
+                scheduleMapRefit(delayMilliseconds: 0)
+            }
         }
     }
 
@@ -934,85 +1014,111 @@ struct TravelJournalDetailView: View {
         ToastPresenter.shared.show(.deleted)
     }
 
-    private func loadRoutes() async {
+    /// Most route files read at once. Cache hits return at once; misses decode off the main actor.
+    private static let maxConcurrentPathLoads = 8
+
+    /// Loads every member path once, in parallel, and builds the colored background off the
+    /// main actor. Runs again only when `routeKey` changes; a newer run cancels this one.
+    private func loadBackgroundRoutes() async {
         let trips = members
         guard !trips.isEmpty else {
-            overlays = []
-            selectedSegments = []
-            fitCoordinates = []
+            routeSamples = [:]
+            routeModel = .empty
+            selectedRoute = nil
+            fitRect = .null
             return
         }
+        let requests = trips.map { TravelJournalPathRequest(id: $0.id, fingerprint: .make(from: $0)) }
+        let samples = await Self.loadPaths(requests, container: modelContext.container)
+        guard !Task.isCancelled else { return }
 
-        var raw: [(trip: Trip, coordinates: [CLLocationCoordinate2D], samples: [[RouteSample]])] = []
-        for trip in trips {
-            let pieces = await TripRoutePathCache.shared.path(for: trip, container: modelContext.container)
-            let coordinates = pieces.flatMap { $0.map(\.coordinate) }
-            guard coordinates.count >= 2 else { continue }
-            raw.append((trip, coordinates, pieces))
+        let inputs: [TravelJournalRouteInput] = trips.compactMap { trip in
+            guard let pieces = samples[trip.id] else { return nil }
+            return TravelJournalRouteInput(id: trip.id, coordinates: pieces.flatMap { $0.map(\.coordinate) })
         }
+        let colorCount = bucketColors.count
+        let suffix = colorsKey
+        let model = await Task.detached(priority: .userInitiated) {
+            TravelJournalMapBudget.buildModel(routes: inputs, colorCount: colorCount, keySuffix: suffix)
+        }.value
+        guard !Task.isCancelled else { return }
 
-        guard !raw.isEmpty else {
-            overlays = []
-            selectedSegments = []
-            fitCoordinates = []
-            return
+        routeSamples = samples
+        routeModel = model
+        // Setting both here starts one selection pass with the final values.
+        if selectedTripID == nil {
+            selectedTripID = model.orderedIDs.first
         }
+    }
 
-        let counts = raw.map(\.coordinates.count)
-        let allocated = TravelJournalMapBudget.allocate(pointCounts: counts)
-
-        let domainKeys = raw.map { $0.trip.id.uuidString }
-        var nextOverlays: [TravelJournalRouteOverlay] = []
-        var nextSelected: [TripDetailRevealedRouteSegment] = []
-        let selectedID = selectedTripID ?? raw.first?.trip.id
-
-        for (index, item) in raw.enumerated() {
-            let sampled = TravelJournalMapBudget.downsample(item.coordinates, to: allocated[index])
-            let isSelected = item.trip.id == selectedID
-            let color = StatsChartTheme.sliceColor(
-                forStableKey: item.trip.id.uuidString,
-                durationStyle: false,
-                domainKeys: domainKeys,
-                palette: AppSettings.shared.shellPalette,
-                scheme: colorScheme
-            )
-            nextOverlays.append(
-                TravelJournalRouteOverlay(
-                    id: item.trip.id,
-                    coordinates: sampled,
-                    color: isSelected ? color.opacity(0.35) : color.opacity(0.4),
-                    isSelected: false
-                )
-            )
-            if isSelected {
-                let segments = SpeedColoredSegmentBuilder.build(pieces: item.samples)
-                nextSelected = segments.map {
-                    TripDetailRevealedRouteSegment(
-                        id: "\(item.trip.id.uuidString)-\($0.id)",
-                        coordinates: $0.coordinates,
-                        color: $0.color
+    /// Loads paths in batches of `maxConcurrentPathLoads`. The cache is main-actor bound and
+    /// does its disk reads and builds off the main actor, so a batch overlaps that work.
+    @MainActor
+    private static func loadPaths(
+        _ requests: [TravelJournalPathRequest],
+        container: ModelContainer
+    ) async -> [UUID: [[RouteSample]]] {
+        var result: [UUID: [[RouteSample]]] = [:]
+        var start = 0
+        while start < requests.count, !Task.isCancelled {
+            let end = min(start + maxConcurrentPathLoads, requests.count)
+            let batch = requests[start..<end].map { request in
+                (request.id, Task { @MainActor in
+                    await TripRoutePathCache.shared.path(
+                        tripID: request.id,
+                        fingerprint: request.fingerprint,
+                        container: container
                     )
+                })
+            }
+            for (id, task) in batch {
+                let path = await task.value
+                if path.contains(where: { $0.count >= 2 }) {
+                    result[id] = path
                 }
             }
+            start = end
         }
+        return result
+    }
 
-        overlays = nextOverlays
-        selectedSegments = nextSelected
-        if selectedTripID == nil {
-            selectedTripID = selectedID
+    /// Selection only swaps the highlighted route and the camera. The background stays.
+    private func updateSelection() async {
+        let hadRoute = selectedRoute != nil
+        guard !routeModel.isEmpty else {
+            selectedRoute = nil
+            return
         }
-        if let selected = raw.first(where: { $0.trip.id == selectedID }), !selected.coordinates.isEmpty {
-            fitCoordinates = selected.coordinates
-        } else {
-            fitCoordinates = raw.flatMap(\.coordinates)
+        guard let id = selectedTripID,
+              let pieces = routeSamples[id],
+              let rect = routeModel.rects[id]
+        else {
+            selectedRoute = nil
+            fitRect = routeModel.unionRect
+            applyFittedCamera(animated: hadRoute)
+            return
         }
-        applyFittedCamera(animated: false)
+        let segments = SpeedColoredSegmentBuilder.build(pieces: pieces)
+        guard !Task.isCancelled else { return }
+        let colorIndex = TravelJournalMapBudget.colorIndices(
+            for: routeModel.orderedIDs,
+            colorCount: bucketColors.count
+        )[id] ?? 0
+        selectedFallbackColor = UIColor(bucketColors[colorIndex % max(bucketColors.count, 1)])
+        selectedRoute = TravelJournalSelectedRoute(
+            tripID: id,
+            segments: segments,
+            fallback: pieces.flatMap { $0.map(\.coordinate) }
+        )
+        fitRect = rect
+        applyFittedCamera(animated: hadRoute)
     }
 
     private func noteJournalMap(_ geo: GeometryProxy) {
         guard geo.size.width > 1, geo.size.height > 1 else { return }
         let previous = mapViewportSize
         mapViewportSize = geo.size
+        cachedWindowInsets = Self.readWindowSafeInsets()
         let window = windowSafeInsets
         let topSafe = max(geo.safeAreaInsets.top, window.top)
         mapTopChromePoints = topSafe + 44
@@ -1027,13 +1133,19 @@ struct TravelJournalDetailView: View {
 
     private func refreshMapChromeInsets(from geometry: GeometryProxy) {
         mapViewportSize = geometry.size
+        cachedWindowInsets = Self.readWindowSafeInsets()
         let window = windowSafeInsets
         let topSafe = max(geometry.safeAreaInsets.top, window.top, 54)
         mapTopChromePoints = topSafe + 44
         mapBottomChromePoints = max(window.bottom, 34) + 49
     }
 
+    /// Read once per layout change. Scanning every scene's windows on each drag frame was costly.
     private var windowSafeInsets: UIEdgeInsets {
+        cachedWindowInsets ?? Self.readWindowSafeInsets()
+    }
+
+    private static func readWindowSafeInsets() -> UIEdgeInsets {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         if let inset = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.safeAreaInsets {
             return inset
@@ -1109,27 +1221,29 @@ struct TravelJournalDetailView: View {
             coverCardIsTrailing: layoutDirection != .rightToLeft
         )
         guard let region = TripDetailViewModel.regionFitting(
-            coordinates: fitCoordinates,
+            coordinates: TravelJournalMapBudget.corners(of: fitRect),
             mapSize: mapViewportSize,
             edgePadding: padding,
             margin: isMapExpanded ? 1.18 : 1.2
         ) else { return }
 
-        let position = MapCameraPosition.region(region)
-        if animated, !reduceMotion {
-            withAnimation(MilehoundMotion.gentle) {
-                cameraBox.position = position
-            }
-        } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                cameraBox.position = position
-            }
-        }
+        fitVersion += 1
+        fitRequest = TravelJournalMapFitRequest(
+            version: fitVersion,
+            region: region,
+            animated: animated && !reduceMotion
+        )
     }
 
-    private func scheduleMapRefit(animated: Bool = true, delayMilliseconds: UInt64 = 160) {
+    private func scheduleMapRefit(
+        animated: Bool = true,
+        delayMilliseconds: UInt64 = 160,
+        duringTransition: Bool = false
+    ) {
+        if isMapExpandTransitioning, !duringTransition {
+            refitAfterTransition = true
+            return
+        }
         mapRefitTask?.cancel()
         mapRefitTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(delayMilliseconds))
@@ -1139,3 +1253,71 @@ struct TravelJournalDetailView: View {
     }
 }
 
+
+extension TravelJournalDetailView {
+    /// Selection pass key. Re-runs when the trip changes or the background is rebuilt.
+    struct SelectionKey: Equatable {
+        let tripID: UUID?
+        let modelKey: String
+    }
+}
+
+/// Background route pass key. Members, palette, and scheme are what the background draws.
+struct TravelJournalRouteKey: Equatable {
+    let journalID: UUID
+    let tripCount: Int
+    let memberCount: Int
+    let scheme: ColorScheme
+    let palette: String
+}
+
+struct TravelJournalPathRequest: Sendable {
+    let id: UUID
+    let fingerprint: TripRoutePathFingerprint
+}
+
+/// Live grabber translation. Only `TravelJournalLiveHeight` reads it, so a drag re-renders
+/// that frame and nothing else: not the map, not the trip list.
+@MainActor
+@Observable
+final class TravelJournalDragBox {
+    var translation: CGFloat = 0
+}
+
+/// Applies the rubber-banded drag height to a sheet or card built once by its parent.
+struct TravelJournalLiveHeight<Content: View>: View {
+    let drag: TravelJournalDragBox
+    let base: CGFloat
+    let lower: CGFloat
+    let upper: CGFloat
+    let width: CGFloat?
+    let content: Content
+
+    init(
+        drag: TravelJournalDragBox,
+        base: CGFloat,
+        lower: CGFloat,
+        upper: CGFloat,
+        width: CGFloat?,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.drag = drag
+        self.base = base
+        self.lower = lower
+        self.upper = upper
+        self.width = width
+        self.content = content()
+    }
+
+    static func height(base: CGFloat, translation: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
+        max(min(max(base - translation, lower), upper), 1)
+    }
+
+    var body: some View {
+        content.frame(
+            width: width,
+            height: Self.height(base: base, translation: drag.translation, lower: lower, upper: upper),
+            alignment: .top
+        )
+    }
+}

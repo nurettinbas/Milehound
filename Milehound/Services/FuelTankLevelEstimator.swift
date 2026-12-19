@@ -61,6 +61,23 @@ enum FuelTankLevelEstimator {
         )
     }
 
+    /// Litres burned since the last full fill, for vehicles without a tank size.
+    static func consumedSinceLastFull(
+        fills: [FillUpRecord],
+        trips: [TripFuelSlice],
+        consumptionPer100: Double,
+        intervals: [FillUpInterval] = []
+    ) -> (litres: Double, since: Date)? {
+        guard let lastFull = fills.filter(\.isFull).max(by: { $0.date < $1.date }) else { return nil }
+        let per100 = intervals.last?.measuredPer100 ?? consumptionPer100
+        let litres = trips
+            .filter { $0.date > lastFull.date }
+            .reduce(0) { total, trip in
+                total + (trip.estimatedVolume ?? (per100 > 0 ? trip.distanceMeters / 1_000 * per100 / 100 : 0))
+            }
+        return (litres, lastFull.date)
+    }
+
     static func isLow(_ level: FuelTankLevel) -> Bool {
         level.fraction < lowFuelFraction
     }

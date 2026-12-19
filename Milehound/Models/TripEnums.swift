@@ -38,6 +38,8 @@ enum TripCategorySuggestionReason: String, Codable {
     case route
     case place
     case hours
+    /// On-device model picked one of the user's categories after the rules found nothing.
+    case intelligence
 }
 
 struct TripCategoryWorkHours: Equatable, Sendable {

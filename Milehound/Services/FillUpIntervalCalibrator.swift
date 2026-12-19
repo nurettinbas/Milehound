@@ -107,10 +107,18 @@ enum FillUpIntervalCalibrator {
         return total / weightSum
     }
 
-    /// Percent gap of the latest interval: positive when the car burned more than estimated.
-    static func latestDeviationPercent(_ intervals: [FillUpInterval]) -> Double? {
-        guard let ratio = intervals.last?.ratio else { return nil }
-        return (ratio - 1) * 100
+    static let deviationMinimumIntervals = 2
+    static let deviationWindow = 5
+
+    /// Signed gap over the last few measured intervals: positive when the car burned more than estimated.
+    /// Needs two intervals (three full fills) so one odd tank does not drive the line.
+    static func recentDeviation(_ intervals: [FillUpInterval]) -> (percent: Double, intervalCount: Int)? {
+        let usable = calibrationIntervals(intervals).suffix(deviationWindow)
+        guard usable.count >= deviationMinimumIntervals else { return nil }
+        let measured = usable.reduce(0) { $0 + $1.litres }
+        let estimated = usable.reduce(0) { $0 + ($1.estimatedLitres ?? 0) }
+        guard estimated > 0 else { return nil }
+        return ((measured / estimated - 1) * 100, usable.count)
     }
 
     static func records(vehicleID: UUID, in context: ModelContext) -> (fills: [FillUpRecord], trips: [TripFuelSlice]) {

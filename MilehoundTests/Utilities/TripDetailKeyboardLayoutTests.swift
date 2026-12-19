@@ -86,7 +86,9 @@ final class TripDetailKeyboardLayoutTests: XCTestCase {
     }
 
     func testFocusOrderPreviousNext() {
-        XCTAssertNil(TripDetailFocusedField.startPlace.previous)
+        XCTAssertNil(TripDetailFocusedField.title.previous)
+        XCTAssertEqual(TripDetailFocusedField.title.next, .startPlace)
+        XCTAssertEqual(TripDetailFocusedField.startPlace.previous, .title)
         XCTAssertEqual(TripDetailFocusedField.startPlace.next, .endPlace)
         XCTAssertEqual(TripDetailFocusedField.endPlace.previous, .startPlace)
         XCTAssertEqual(TripDetailFocusedField.fuelPrice.next, .note)

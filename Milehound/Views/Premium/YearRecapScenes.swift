@@ -573,9 +573,18 @@ private struct RecapIntroTitleCard: View {
     let year: Int
     var elapsed: TimeInterval
     var reduceMotion: Bool
+    /// Frozen when the page appears so a sentence finishing in the background never swaps text mid-story.
+    @State private var narrative: String?
 
     @Environment(\.shellPalette) private var shellPalette
     @Environment(\.colorScheme) private var colorScheme
+
+    init(year: Int, narrative: String?, elapsed: TimeInterval, reduceMotion: Bool) {
+        self.year = year
+        self.elapsed = elapsed
+        self.reduceMotion = reduceMotion
+        _narrative = State(initialValue: narrative)
+    }
 
     var body: some View {
         let glow = shellPalette.atmosphere(for: colorScheme).glow.color
@@ -601,12 +610,18 @@ private struct RecapIntroTitleCard: View {
                 .shadow(color: glow.opacity(0.28), radius: 8)
                 .scaleEffect(yearScale)
                 .opacity(yearOpacity)
-            Text(L10n.string("premium.recap.intro_body"))
-                .font(.title3)
+            Text(narrative ?? L10n.string("premium.recap.intro_body"))
+                .font(narrative == nil ? .title3 : .body)
                 .glassSecondaryInk()
                 .multilineTextAlignment(.center)
+                .lineLimit(narrative == nil ? nil : 3)
                 .minimumScaleFactor(0.7)
                 .opacity(whisper)
+                .accessibilityIdentifier(narrative == nil ? "recap.intro.whisper" : "recap.intro.narrative")
+            if narrative != nil {
+                GlassIntelligenceAttribution()
+                    .opacity(whisper)
+            }
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
@@ -815,6 +830,7 @@ struct RecapStoryPageCopy: View {
         case .intro:
             RecapIntroTitleCard(
                 year: snapshot.year,
+                narrative: YearRecapNarrative.cachedText(for: snapshot),
                 elapsed: pageElapsed,
                 reduceMotion: reduceMotion
             )

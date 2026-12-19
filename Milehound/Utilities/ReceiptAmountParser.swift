@@ -224,13 +224,7 @@ enum ReceiptAmountParser {
 
     /// Upper-case ASCII so `Ödenecek`, `ÖDENECEK`, and `ODENECEK` match the same keyword.
     static func fold(_ text: String) -> String {
-        let upper = text.uppercased(with: Locale(identifier: "tr_TR"))
-        let ascii = upper
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
-            .uppercased(with: Locale(identifier: "en_US_POSIX"))
-            .replacingOccurrences(of: "İ", with: "I")
-            .replacingOccurrences(of: "ı", with: "I")
-        let collapsed = ascii.unicodeScalars.map { scalar -> Character in
+        let collapsed = foldKeepingPunctuation(text).unicodeScalars.map { scalar -> Character in
             CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar)
                 ? Character(scalar)
                 : " "
@@ -238,6 +232,15 @@ enum ReceiptAmountParser {
         return String(collapsed)
             .split(separator: " ", omittingEmptySubsequences: true)
             .joined(separator: " ")
+    }
+
+    /// Upper-case ASCII letters; decimal separators, `%`, `/`, and `°` stay for unit and number patterns.
+    static func foldKeepingPunctuation(_ text: String) -> String {
+        text.uppercased(with: Locale(identifier: "tr_TR"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
+            .uppercased(with: Locale(identifier: "en_US_POSIX"))
+            .replacingOccurrences(of: "İ", with: "I")
+            .replacingOccurrences(of: "ı", with: "I")
     }
 
     private static func containsKeyword(_ folded: String, from keywords: [String]) -> String? {

@@ -26,6 +26,15 @@ Pairing tab → **Auto-start with Shortcuts**. The same sheet opens from onboard
 
 No schema bump. In-app Bluetooth `pairedRouteUID` stays cleared at launch.
 
+## Questions (Siri, Shortcuts, Spotlight)
+
+`MilehoundQueryIntents.swift` adds read-only intents next to the recording ones: **Period summary** (distance), **Expense question** (twelve `ExpenseQuestion` cases mapped to `MilehoundQueryTopic`), **Next service**, **Fuel range**, **Last trip**, and **Open trip / Open vehicle** for Spotlight entities. All of them go through `IntentQueryRunner` → `MilehoundQueryEngine` → `MilehoundQueryFormatter`, the same answer the Ask panel shows, and the engine reuses `VehicleCostSnapshotLoader` / `MonthCostForecastLoader` so the number matches Stats.
+
+- `authenticationPolicy = .requiresAuthentication`; `AppDataAccessPolicy.mayRevealPrivateData` returns the locked sentence while App Lock guards the app.
+- `IntentDonations` donates Stats, expenses, vehicle care, and **Start trip with this vehicle** (from the toolbar) so Siri suggestions learn real habits. Nothing is donated during a recording.
+- `EntitySpotlightIndexer` indexes vehicles, saved places, and trips from the last 24 months (max 2 000) only when the store fingerprint changes; trips and places leave the index while App Lock is on.
+- `StartTripRecordingIntent(vehicle:)` is the donated form; Personal Automations keep using the named Shortcut with **Vehicle**.
+
 ## Performance
 
 See `docs/PERFORMANCE.md` (Shortcuts guide wizard): one live `OnboardingHeroScene`, no stacked connect cards, nested frost tiles instead of extra glass hosts.

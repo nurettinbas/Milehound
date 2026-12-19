@@ -111,6 +111,9 @@ struct TripDetailPanelDetentControl {
 /// in the parent is not invalidated on every keystroke or keyboard frame.
 struct TripDetailEditPanel: View {
     @Bindable var trip: Trip
+    /// Edits in progress. Owned by the detail screen, so a turn that rebuilds this panel in
+    /// another layout keeps what the user typed.
+    @Bindable var draft: TripEditDraft
     let viewModel: TripDetailViewModel
     let glassFrozen: Bool
     let panelRisen: Bool
@@ -140,21 +143,7 @@ struct TripDetailEditPanel: View {
     @Query(sort: \TravelJournal.endedOn, order: .reverse) private var journals: [TravelJournal]
     @Bindable private var settings = AppSettings.shared
 
-    @State private var noteText: String = ""
-    @State private var selectedCategoryID: String = BuiltInCategory.personalID.uuidString
-    @State private var selectedVehicleID: UUID?
-    @State private var editedFuelConsumption: Double = 7.5
-    @State private var fuelConsumptionAtOpen: Double = 7.5
-    @State private var editedFuelUnitPrice: Double = 65
-    @State private var startAddressText: String = ""
-    @State private var endAddressText: String = ""
-    @State private var startPlaceNameText: String = ""
-    @State private var endPlaceNameText: String = ""
-    @State private var originalNoteText: String = ""
-    @State private var editedStartedAt: Date = Date()
-    @State private var editedEndedAt: Date = Date()
-    @State private var trimHeadCount: Int = 0
-    @State private var trimTailCount: Int = 0
+    @State private var noteSuggestion: String?
     @State private var favoritePlaceSheet: FavoritePlaceSheetItem?
     @State private var journalEditor: TravelJournalEditorDraft?
     /// Keeps the edit sheet from jumping the first time a travel menu choice saves.
@@ -219,13 +208,13 @@ struct TripDetailEditPanel: View {
     }
 
     private var selectedDetailVehicle: VehicleProfile? {
-        selectedVehicleID.flatMap { id in
+        draft.selectedVehicleID.flatMap { id in
             sortedDetailVehicles.first(where: { $0.id == id })
         }
     }
 
     private var selectedCategoryDisplayName: String {
-        categories.first(where: { $0.id.uuidString == selectedCategoryID })?.name ?? ""
+        categories.first(where: { $0.id.uuidString == draft.selectedCategoryID })?.name ?? ""
     }
 
     private var selectedVehicleDisplayName: String {
@@ -245,20 +234,20 @@ struct TripDetailEditPanel: View {
         FuelCostCalculator.estimateCost(
             distanceMeters: trip.distanceMeters,
             vehicle: selectedDetailVehicle,
-            consumptionPer100: editedFuelConsumption,
-            unitPrice: editedFuelUnitPrice
+            consumptionPer100: draft.editedFuelConsumption,
+            unitPrice: draft.editedFuelUnitPrice
         )
     }
 
     /// Cheap keyboard preview: scale stored dynamic by ΔC₀ × Δprice without walking points.
     private var previewDynamicFuelCost: Double? {
         guard let stored = trip.dynamicFuelCost, stored > 0 else { return nil }
-        let baseC0 = trip.fuelConsumptionPer100 ?? editedFuelConsumption
-        let basePrice = trip.fuelUnitPrice ?? editedFuelUnitPrice
-        guard baseC0 > 0, basePrice > 0, editedFuelConsumption > 0, editedFuelUnitPrice > 0 else {
+        let baseC0 = trip.fuelConsumptionPer100 ?? draft.editedFuelConsumption
+        let basePrice = trip.fuelUnitPrice ?? draft.editedFuelUnitPrice
+        guard baseC0 > 0, basePrice > 0, draft.editedFuelConsumption > 0, draft.editedFuelUnitPrice > 0 else {
             return stored
         }
-        return stored * (editedFuelConsumption / baseC0) * (editedFuelUnitPrice / basePrice)
+        return stored * (draft.editedFuelConsumption / baseC0) * (draft.editedFuelUnitPrice / basePrice)
     }
 
     private var consumptionFieldTitle: String {
@@ -278,11 +267,11 @@ struct TripDetailEditPanel: View {
     }
 
     private var maxTrimHead: Int {
-        max(0, recordedPointCount - trimTailCount - 2)
+        max(0, recordedPointCount - draft.trimTailCount - 2)
     }
 
     private var maxTrimTail: Int {
-        max(0, recordedPointCount - trimHeadCount - 2)
+        max(0, recordedPointCount - draft.trimHeadCount - 2)
     }
 
     var body: some View {
@@ -304,6 +293,7 @@ struct TripDetailEditPanel: View {
                     .contentMargins(.bottom, 0, for: .scrollIndicators)
                     .dismissKeyboardOnScroll()
                     .onChange(of: focusedField) { _, field in
+                        draft.focusedField = field
                         scrollToFocusedField(field, proxy: proxy)
                     }
                     .onChange(of: keyboardOverlap) { _, _ in
@@ -338,6 +328,15 @@ struct TripDetailEditPanel: View {
             TravelJournalEditorSheet(draft: draft)
         }
         .onAppear {
+            // A turn or pane move re-appears the panel; text being typed and the
+            // field the keyboard belongs to must survive it.
+            guard draft.loadedTripID != trip.id else {
+                if let field = draft.focusedField, focusedField == nil {
+                    Task { @MainActor in focusedField = field }
+                }
+                return
+            }
+            draft.focusedField = nil
             loadEditStateFromTrip()
         }
         .onChange(of: keyboardDismissSignal) { _, _ in
@@ -398,19 +397,22 @@ struct TripDetailEditPanel: View {
     }
 
     private func loadEditStateFromTrip() {
-        noteText = trip.note ?? ""
-        originalNoteText = noteText
-        selectedCategoryID = trip.categoryID
-        selectedVehicleID = trip.vehicleID
-        loadFuelEditDefaults(for: selectedVehicleID, preferTripSnapshot: true)
-        startAddressText = trip.startAddress ?? ""
-        endAddressText = trip.endAddress ?? ""
-        startPlaceNameText = trip.startPlaceName ?? ""
-        endPlaceNameText = trip.endPlaceName ?? ""
-        editedStartedAt = trip.startedAt
-        editedEndedAt = trip.endedAt ?? Date()
-        trimHeadCount = 0
-        trimTailCount = 0
+        draft.loadedTripID = trip.id
+        draft.noteText = trip.note ?? ""
+        draft.originalNoteText = draft.noteText
+        draft.titleText = TripTitleBuilder.editableTitle(for: trip)
+        draft.originalTitleText = draft.titleText
+        draft.selectedCategoryID = trip.categoryID
+        draft.selectedVehicleID = trip.vehicleID
+        loadFuelEditDefaults(for: draft.selectedVehicleID, preferTripSnapshot: true)
+        draft.startAddressText = trip.startAddress ?? ""
+        draft.endAddressText = trip.endAddress ?? ""
+        draft.startPlaceNameText = trip.startPlaceName ?? ""
+        draft.endPlaceNameText = trip.endPlaceName ?? ""
+        draft.editedStartedAt = trip.startedAt
+        draft.editedEndedAt = trip.endedAt ?? Date()
+        draft.trimHeadCount = 0
+        draft.trimTailCount = 0
     }
 
     /// The phone sheet already reaches the screen bottom, under the tab bar.
@@ -519,19 +521,19 @@ struct TripDetailEditPanel: View {
                 detailSplitSection(title: L10n.tripEditTimesSection) {
                     tripTimePicker(
                         title: L10n.tripStartedAt,
-                        selection: $editedStartedAt
+                        selection: $draft.editedStartedAt
                     )
                 } right: {
                     tripTimePicker(
                         title: L10n.tripEndedAt,
-                        selection: $editedEndedAt
+                        selection: $draft.editedEndedAt
                     )
                 }
             } else {
                 detailSection(title: L10n.tripEditTimesSection) {
                     tripTimePicker(
                         title: L10n.tripStartedAt,
-                        selection: $editedStartedAt
+                        selection: $draft.editedStartedAt
                     )
                 }
             }
@@ -539,21 +541,25 @@ struct TripDetailEditPanel: View {
             detailSplitSection(title: L10n.tripTrimPointsSection) {
                 trimStepperCell(
                     title: L10n.tripTrimHead,
-                    value: $trimHeadCount,
+                    value: $draft.trimHeadCount,
                     range: 0...maxTrimHead
                 )
             } right: {
                 trimStepperCell(
                     title: L10n.tripTrimTail,
-                    value: $trimTailCount,
+                    value: $draft.trimTailCount,
                     range: 0...maxTrimTail
                 )
+            }
+
+            detailSection(title: L10n.string("trip.title.field")) {
+                titleField
             }
 
             detailSection(title: L10n.tripLocationOverrides) {
                 compactTextField(
                     L10n.tripStartPlaceName,
-                    text: $startPlaceNameText,
+                    text: $draft.startPlaceNameText,
                     field: .startPlace
                 )
                 favoritePlaceAction(
@@ -563,7 +569,7 @@ struct TripDetailEditPanel: View {
                 )
                 compactTextField(
                     L10n.tripEndPlaceName,
-                    text: $endPlaceNameText,
+                    text: $draft.endPlaceNameText,
                     field: .endPlace
                 )
                 favoritePlaceAction(
@@ -573,12 +579,12 @@ struct TripDetailEditPanel: View {
                 )
                 compactTextField(
                     L10n.tripStartAddress,
-                    text: $startAddressText,
+                    text: $draft.startAddressText,
                     field: .startAddress
                 )
                 compactTextField(
                     L10n.tripEndAddress,
-                    text: $endAddressText,
+                    text: $draft.endAddressText,
                     field: .endAddress
                 )
             }
@@ -588,14 +594,14 @@ struct TripDetailEditPanel: View {
                     detailMenuPicker(
                         title: L10n.tripEditCategory,
                         value: selectedCategoryDisplayName,
-                        selection: $selectedCategoryID
+                        selection: $draft.selectedCategoryID
                     ) {
                         ForEach(categories) { category in
                             Label(category.name, systemImage: category.systemImage)
                                 .tag(category.id.uuidString)
                         }
                     }
-                    .onChange(of: selectedCategoryID) { _, _ in
+                    .onChange(of: draft.selectedCategoryID) { _, _ in
                         dismissKeyboard()
                     }
                 }
@@ -604,21 +610,21 @@ struct TripDetailEditPanel: View {
                     detailMenuPicker(
                         title: L10n.tripEditCategory,
                         value: selectedCategoryDisplayName,
-                        selection: $selectedCategoryID
+                        selection: $draft.selectedCategoryID
                     ) {
                         ForEach(categories) { category in
                             Label(category.name, systemImage: category.systemImage)
                                 .tag(category.id.uuidString)
                         }
                     }
-                    .onChange(of: selectedCategoryID) { _, _ in
+                    .onChange(of: draft.selectedCategoryID) { _, _ in
                         dismissKeyboard()
                     }
                 } right: {
                     detailMenuPicker(
                         title: L10n.string("trip.edit.vehicle"),
                         value: selectedVehicleDisplayName,
-                        selection: $selectedVehicleID,
+                        selection: $draft.selectedVehicleID,
                         leading: {
                             if let selected = selectedDetailVehicle {
                                 VehicleAvatarView(
@@ -649,7 +655,7 @@ struct TripDetailEditPanel: View {
                                 .tag(Optional(vehicle.id))
                         }
                     }
-                    .onChange(of: selectedVehicleID) { _, newID in
+                    .onChange(of: draft.selectedVehicleID) { _, newID in
                         dismissKeyboard()
                         var transaction = Transaction()
                         transaction.disablesAnimations = true
@@ -670,13 +676,13 @@ struct TripDetailEditPanel: View {
             ) {
                 fuelNumberField(
                     title: consumptionFieldTitle,
-                    value: $editedFuelConsumption,
+                    value: $draft.editedFuelConsumption,
                     field: .fuelConsumption
                 )
             } right: {
                 fuelNumberField(
                     title: fuelPriceFieldTitle,
-                    value: $editedFuelUnitPrice,
+                    value: $draft.editedFuelUnitPrice,
                     field: .fuelPrice
                 )
             }
@@ -697,14 +703,29 @@ struct TripDetailEditPanel: View {
             .padding(.top, -6)
 
             detailSection(title: L10n.tripEditNote) {
-                TextField(L10n.tripEditNotePlaceholder, text: $noteText, axis: .vertical)
+                TextField(L10n.tripEditNotePlaceholder, text: $draft.noteText, axis: .vertical)
                     .foregroundStyle(fieldInk)
                     .lineLimit(2...4)
                     .focused($focusedField, equals: .note)
                     .submitLabel(.done)
                     .glassInputField()
                     .onSubmit { dismissKeyboard() }
+                    .writingToolsCompleteIfAvailable()
                     .id(TripDetailFocusedField.note)
+                    .task(id: trip.id, priority: .utility) {
+                        noteSuggestion = await TripNoteSuggestion.generate(for: trip)
+                    }
+                if let noteSuggestion, draft.noteText.isEmpty {
+                    GlassIntelligenceSuggestionChip(
+                        text: noteSuggestion,
+                        onApply: {
+                            MilehoundHaptics.selection()
+                            draft.noteText = noteSuggestion
+                        },
+                        onDismiss: { self.noteSuggestion = nil }
+                    )
+                    .accessibilityIdentifier("trip.note.suggestion")
+                }
             }
 
             if trip.endedAt != nil {
@@ -1139,6 +1160,25 @@ struct TripDetailEditPanel: View {
         }
     }
 
+    /// Automatic title the field falls back to: a model title if there is one, else the rule title.
+    private var automaticTitle: String {
+        let facts = TripTitleBuilder.Facts(trip: trip)
+        let anchors = CommuteAnchors(places: places)
+        return TripTitleBuilder.isUserTitle(facts)
+            ? TripTitleBuilder.ruleTitle(for: facts, anchors: anchors)
+            : TripTitleBuilder.displayTitle(for: facts, anchors: anchors)
+    }
+
+    private var titleField: some View {
+        TripTitleField(
+            text: $draft.titleText,
+            automaticTitle: automaticTitle,
+            focus: $focusedField,
+            onSubmit: { dismissKeyboard() }
+        )
+        .id(TripDetailFocusedField.title)
+    }
+
     private func compactTextField(
         _ title: String,
         text: Binding<String>,
@@ -1168,6 +1208,7 @@ struct TripDetailEditPanel: View {
             TextField(title, value: value, format: .number.precision(.fractionLength(0...2)))
                 .foregroundStyle(fieldInk)
                 .keyboardType(.decimalPad)
+                .writingToolsDisabledIfAvailable()
                 .focused($focusedField, equals: field)
                 .glassInputField()
         }
@@ -1216,11 +1257,11 @@ struct TripDetailEditPanel: View {
         let address: String?
         switch endpoint {
         case .start:
-            placeName = startPlaceNameText.trimmingCharacters(in: .whitespacesAndNewlines)
-            address = startAddressText.trimmingCharacters(in: .whitespacesAndNewlines)
+            placeName = draft.startPlaceNameText.trimmingCharacters(in: .whitespacesAndNewlines)
+            address = draft.startAddressText.trimmingCharacters(in: .whitespacesAndNewlines)
         case .end:
-            placeName = endPlaceNameText.trimmingCharacters(in: .whitespacesAndNewlines)
-            address = endAddressText.trimmingCharacters(in: .whitespacesAndNewlines)
+            placeName = draft.endPlaceNameText.trimmingCharacters(in: .whitespacesAndNewlines)
+            address = draft.endAddressText.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         let resolvedName: String
@@ -1265,10 +1306,10 @@ struct TripDetailEditPanel: View {
 
         switch endpoint {
         case .start:
-            startPlaceNameText = trimmed
+            draft.startPlaceNameText = trimmed
             trip.startPlaceName = trimmed
         case .end:
-            endPlaceNameText = trimmed
+            draft.endPlaceNameText = trimmed
             trip.endPlaceName = trimmed
         }
 
@@ -1290,21 +1331,21 @@ struct TripDetailEditPanel: View {
                 tripConsumption: trip.fuelConsumptionPer100,
                 vehicle: vehicle
             )
-            fuelConsumptionAtOpen = catalog
+            draft.fuelConsumptionAtOpen = catalog
             if trip.fuelMeasurementSource == .userMeasured,
                let measured = trip.measuredFuelConsumptionPer100, measured > 0 {
-                editedFuelConsumption = measured
+                draft.editedFuelConsumption = measured
             } else {
-                editedFuelConsumption = catalog
+                draft.editedFuelConsumption = catalog
             }
-            editedFuelUnitPrice = FuelCostCalculator.resolvedUnitPrice(
+            draft.editedFuelUnitPrice = FuelCostCalculator.resolvedUnitPrice(
                 tripUnitPrice: trip.fuelUnitPrice,
                 vehicle: vehicle
             )
         } else {
-            editedFuelConsumption = FuelCostCalculator.resolvedConsumption(vehicle: vehicle)
-            fuelConsumptionAtOpen = editedFuelConsumption
-            editedFuelUnitPrice = FuelCostCalculator.resolvedUnitPrice(vehicle: vehicle)
+            draft.editedFuelConsumption = FuelCostCalculator.resolvedConsumption(vehicle: vehicle)
+            draft.fuelConsumptionAtOpen = draft.editedFuelConsumption
+            draft.editedFuelUnitPrice = FuelCostCalculator.resolvedUnitPrice(vehicle: vehicle)
         }
     }
 
@@ -1320,41 +1361,51 @@ struct TripDetailEditPanel: View {
             vehicleID: trip.vehicleID
         )
 
-        trip.note = noteText.isEmpty ? nil : noteText
-        if selectedCategoryID != trip.categoryID {
+        trip.note = draft.noteText.isEmpty ? nil : draft.noteText
+        let titleFactsChanged = draft.selectedCategoryID != trip.categoryID
+            || (draft.startPlaceNameText.isEmpty ? nil : draft.startPlaceNameText) != trip.startPlaceName
+            || (draft.endPlaceNameText.isEmpty ? nil : draft.endPlaceNameText) != trip.endPlaceName
+            || draft.editedStartedAt != trip.startedAt
+        if draft.titleText != draft.originalTitleText {
+            TripTitleBuilder.applyUserTitle(draft.titleText, to: trip)
+        } else if titleFactsChanged, TripTitleBuilder.clearModelTitle(of: trip) {
+            // A model title written from the old place or category would now be wrong.
+            TripTitleBuilder.noteTitlesChanged()
+        }
+        if draft.selectedCategoryID != trip.categoryID {
             trip.categoryOrigin = .user
             trip.clearPendingSuggestion()
         }
-        trip.categoryID = selectedCategoryID
-        let vehicle = selectedVehicleID.flatMap { VehicleResolver.vehicle(withID: $0, in: modelContext) }
+        trip.categoryID = draft.selectedCategoryID
+        let vehicle = draft.selectedVehicleID.flatMap { VehicleResolver.vehicle(withID: $0, in: modelContext) }
         VehicleResolver.assign(vehicle: vehicle, to: trip)
-        trip.startAddress = startAddressText.isEmpty ? nil : startAddressText
-        trip.endAddress = endAddressText.isEmpty ? nil : endAddressText
-        trip.startPlaceName = startPlaceNameText.isEmpty ? nil : startPlaceNameText
-        trip.endPlaceName = endPlaceNameText.isEmpty ? nil : endPlaceNameText
-        trip.startedAt = editedStartedAt
+        trip.startAddress = draft.startAddressText.isEmpty ? nil : draft.startAddressText
+        trip.endAddress = draft.endAddressText.isEmpty ? nil : draft.endAddressText
+        trip.startPlaceName = draft.startPlaceNameText.isEmpty ? nil : draft.startPlaceNameText
+        trip.endPlaceName = draft.endPlaceNameText.isEmpty ? nil : draft.endPlaceNameText
+        trip.startedAt = draft.editedStartedAt
         if trip.endedAt != nil {
-            trip.endedAt = max(editedEndedAt, editedStartedAt)
+            trip.endedAt = max(draft.editedEndedAt, draft.editedStartedAt)
         }
         let didTrim = applyGPSTrimIfNeeded()
-        let consumptionChanged = abs(editedFuelConsumption - fuelConsumptionAtOpen) > 0.049
+        let consumptionChanged = abs(draft.editedFuelConsumption - draft.fuelConsumptionAtOpen) > 0.049
         if consumptionChanged {
-            trip.measuredFuelConsumptionPer100 = editedFuelConsumption
+            trip.measuredFuelConsumptionPer100 = draft.editedFuelConsumption
             trip.fuelMeasurementSource = .userMeasured
             FuelCostCalculator.applyEstimate(
                 to: trip,
                 distanceMeters: trip.distanceMeters,
                 vehicle: vehicle,
                 consumptionPer100: trip.fuelConsumptionPer100,
-                unitPrice: editedFuelUnitPrice
+                unitPrice: draft.editedFuelUnitPrice
             )
         } else {
             FuelCostCalculator.applyEstimate(
                 to: trip,
                 distanceMeters: trip.distanceMeters,
                 vehicle: vehicle,
-                consumptionPer100: editedFuelConsumption,
-                unitPrice: editedFuelUnitPrice
+                consumptionPer100: draft.editedFuelConsumption,
+                unitPrice: draft.editedFuelUnitPrice
             )
         }
         TripDerivedMetrics.recompute(
@@ -1372,7 +1423,9 @@ struct TripDetailEditPanel: View {
         } else {
             TravelJournalTotals.refresh(journalID: trip.journalID, in: modelContext)
         }
-        originalNoteText = noteText
+        draft.originalNoteText = draft.noteText
+        draft.originalTitleText = TripTitleBuilder.editableTitle(for: trip)
+        draft.titleText = draft.originalTitleText
         try? modelContext.save()
         if consumptionChanged, let vehicleID = trip.vehicleID {
             let refresh = onDisplayRefresh
@@ -1388,16 +1441,16 @@ struct TripDetailEditPanel: View {
 
     @discardableResult
     private func applyGPSTrimIfNeeded() -> Bool {
-        guard trimHeadCount > 0 || trimTailCount > 0 else { return false }
+        guard draft.trimHeadCount > 0 || draft.trimTailCount > 0 else { return false }
 
         var sorted = trip.sortedPoints
-        guard sorted.count > trimHeadCount + trimTailCount else { return false }
+        guard sorted.count > draft.trimHeadCount + draft.trimTailCount else { return false }
 
-        if trimHeadCount > 0 {
-            sorted.removeFirst(trimHeadCount)
+        if draft.trimHeadCount > 0 {
+            sorted.removeFirst(draft.trimHeadCount)
         }
-        if trimTailCount > 0 {
-            sorted.removeLast(trimTailCount)
+        if draft.trimTailCount > 0 {
+            sorted.removeLast(draft.trimTailCount)
         }
 
         for point in trip.points {
@@ -1433,10 +1486,10 @@ struct TripDetailEditPanel: View {
         TripMapSnapshotCache.shared.remove(for: trip.id)
         DevLog.shared.log(
             .tripDetail,
-            "gps trim trip=\(trip.id.uuidString.prefix(8)) head=\(trimHeadCount) tail=\(trimTailCount)"
+            "gps trim trip=\(trip.id.uuidString.prefix(8)) head=\(draft.trimHeadCount) tail=\(draft.trimTailCount)"
         )
-        trimHeadCount = 0
-        trimTailCount = 0
+        draft.trimHeadCount = 0
+        draft.trimTailCount = 0
         recordedPointCount = trip.points.count
         return true
     }
@@ -1712,5 +1765,67 @@ private final class TripDetailMenuScrollHoldView: UIView {
 
     deinit {
         observation?.invalidate()
+    }
+}
+
+/// Unsaved edits of one trip's detail panel. Lives on `TripDetailView`, not the panel.
+@Observable
+@MainActor
+final class TripEditDraft {
+    /// Trip whose fields are loaded; a re-appear for the same trip keeps the edits.
+    var loadedTripID: UUID?
+    /// Field holding the keyboard, so a rebuilt panel can take it back.
+    var focusedField: TripDetailFocusedField?
+    var noteText = ""
+    var originalNoteText = ""
+    /// Only a title the user wrote; empty means automatic.
+    var titleText = ""
+    var originalTitleText = ""
+    var selectedCategoryID = BuiltInCategory.personalID.uuidString
+    var selectedVehicleID: UUID?
+    var editedFuelConsumption: Double = 7.5
+    var fuelConsumptionAtOpen: Double = 7.5
+    var editedFuelUnitPrice: Double = 65
+    var startAddressText = ""
+    var endAddressText = ""
+    var startPlaceNameText = ""
+    var endPlaceNameText = ""
+    var editedStartedAt = Date()
+    var editedEndedAt = Date()
+    var trimHeadCount = 0
+    var trimTailCount = 0
+}
+
+/// Title row of the edit panel: empty text means the automatic title shown as the placeholder.
+struct TripTitleField: View {
+    @Binding var text: String
+    let automaticTitle: String
+    var focus: FocusState<TripDetailFocusedField?>.Binding
+    var onSubmit: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField(
+                String(format: L10n.string("trip.title.field.placeholder"), automaticTitle),
+                text: $text
+            )
+            .foregroundStyle(GlassText.primary(for: colorScheme))
+            .submitLabel(.done)
+            .focused(focus, equals: .title)
+            .glassInputField()
+            .onSubmit(onSubmit)
+            .onChange(of: text) { _, newValue in
+                if newValue.count > TripTitleBuilder.maxLength {
+                    text = String(newValue.prefix(TripTitleBuilder.maxLength))
+                }
+            }
+            .accessibilityIdentifier("trip.title.field")
+            Text(L10n.string("trip.title.field.hint"))
+                .font(.caption)
+                .foregroundStyle(GlassText.secondary(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

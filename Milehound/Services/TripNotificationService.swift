@@ -12,6 +12,7 @@ enum TripNotificationService {
     static let openTripAction = "openTrip"
     static let openAchievementsAction = "openAchievements"
     static let openRecapAction = "openRecap"
+    static let openTripsAction = "openTrips"
 
     static func requestAuthorizationIfNeeded() {
         Task {
@@ -97,6 +98,7 @@ enum TripNotificationService {
         content.title = L10n.tripStartedTitle
         content.body = L10n.tripStartedBody
         content.sound = .default
+        content.apply(.tripActivity)
         content.userInfo = tripUserInfo(tripID: tripID, action: openTripAction, inboxRecorded: true)
 
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2.5, repeats: false)
@@ -129,6 +131,7 @@ enum TripNotificationService {
             content.title = title
             content.body = body
             content.sound = .default
+            content.apply(.tripActivity)
             content.userInfo = tripUserInfo(
                 tripID: tripID,
                 action: action,
@@ -254,6 +257,7 @@ enum TripNotificationService {
             content.title = title
             content.body = body
             content.sound = .default
+            content.apply(.tripAttention)
             content.userInfo = tripUserInfo(tripID: tripID, action: openTripAction, inboxRecorded: true)
 
             let components = Calendar.current.dateComponents(
@@ -322,6 +326,7 @@ enum TripNotificationService {
             content.title = title
             content.body = body
             content.sound = .default
+            content.apply(.tripActivity)
             content.userInfo = tripUserInfo(
                 tripID: tripID,
                 action: resolvedAction,

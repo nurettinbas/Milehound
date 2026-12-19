@@ -44,6 +44,7 @@ struct VehicleExpenseEditorView: View {
     @State private var isReceiptScanPresented = false
     @State private var isImportingReceipt = false
     @State private var isPumpReaderPresented = false
+    @State private var categorySuggestion: VehicleExpenseCategory?
     @FocusState private var focusedField: VehicleExpenseFocusedField?
 
     private var vehicle: VehicleProfile? {
@@ -227,6 +228,7 @@ struct VehicleExpenseEditorView: View {
                     HStack {
                         TextField("", text: draftBinding(\.amountText))
                             .keyboardType(.numberPad)
+                            .writingToolsDisabledIfAvailable()
                             .focused($focusedField, equals: .amount)
                             .accessibilityIdentifier("expense.amount")
                         Text(settings.fuelCurrency.symbol)
@@ -288,9 +290,32 @@ struct VehicleExpenseEditorView: View {
                 .glassRow(position: .middle)
 
                 GlassFieldLabel(title: L10n.string("vehicles.care.expense.note")) {
-                    TextField("", text: draftBinding(\.note), axis: .vertical)
-                        .lineLimit(2...4)
-                        .focused($focusedField, equals: .note)
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("", text: draftBinding(\.note), axis: .vertical)
+                            .lineLimit(2...4)
+                            .focused($focusedField, equals: .note)
+                            .writingToolsCompleteIfAvailable()
+                            .task(id: activeDraft.note, priority: .utility) {
+                                await refreshCategorySuggestion()
+                            }
+                        if let categorySuggestion, categorySuggestion != activeDraft.category {
+                            GlassIntelligenceSuggestionChip(
+                                text: String(
+                                    format: L10n.string("vehicles.care.expense.category.suggestion"),
+                                    categorySuggestion.displayName
+                                ),
+                                onApply: {
+                                    MilehoundHaptics.selection()
+                                    var next = activeDraft
+                                    next.category = categorySuggestion
+                                    draft = next
+                                    self.categorySuggestion = nil
+                                },
+                                onDismiss: { self.categorySuggestion = nil }
+                            )
+                            .accessibilityIdentifier("expense.category.suggestion")
+                        }
+                    }
                 }
                 .glassRow(position: .last)
             } header: {
@@ -419,6 +444,24 @@ struct VehicleExpenseEditorView: View {
         )
     }
 
+    /// New expenses only: after typing pauses, the on-device model may pick a category from the note.
+    private func refreshCategorySuggestion() async {
+        let note = activeDraft.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard expense == nil, !isCompletingSchedule, note.count >= 3 else {
+            categorySuggestion = nil
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(800))
+        guard !Task.isCancelled else { return }
+        let categories = VehicleExpenseCategory.allCases
+        guard let index = await IntelligenceService.shared.pick(
+            .expenseCategory,
+            context: note,
+            options: categories.map(\.displayName)
+        ), !Task.isCancelled else { return }
+        categorySuggestion = categories[index]
+    }
+
     private func draftBinding<Value>(_ keyPath: WritableKeyPath<VehicleExpenseEditorDraft, Value>) -> Binding<Value> {
         Binding(
             get: { activeDraft[keyPath: keyPath] },
@@ -450,6 +493,7 @@ struct VehicleExpenseEditorView: View {
                 )
             } else {
                 _ = try activeDraft.insert(for: vehicle, in: modelContext)
+                IntentDonations.expensesViewed()
             }
             didSave = true
             ExpenseReceiptStore.shared.removeIfUnreferenced(

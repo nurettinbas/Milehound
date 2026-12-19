@@ -112,6 +112,8 @@ final class AppSettings {
         static let workHourEnd = "smartCategory.workHourEnd"
         static let dismissedJournalSuggestions = "journal.dismissedSuggestions"
         static let intelligenceSuggestionsEnabled = "intelligence.suggestionsEnabled"
+        static let weeklyDigestNotificationEnabled = "weeklyDigest.notificationEnabled"
+        static let lowFuelReminderEnabled = "fuel.lowFuelReminderEnabled"
     }
 
     init(userDefaults: UserDefaults? = nil) {
@@ -164,6 +166,8 @@ final class AppSettings {
         if resolvedDefaults.object(forKey: Key.intelligenceSuggestionsEnabled) != nil {
             intelligenceSuggestionsEnabled = resolvedDefaults.bool(forKey: Key.intelligenceSuggestionsEnabled)
         }
+        lowFuelReminderEnabled = resolvedDefaults.bool(forKey: Key.lowFuelReminderEnabled)
+        weeklyDigestNotificationEnabled = resolvedDefaults.bool(forKey: Key.weeklyDigestNotificationEnabled)
         workHourStart = Self.clampedHourValue(
             resolvedDefaults.object(forKey: Key.workHourStart) == nil
                 ? 9
@@ -401,8 +405,18 @@ final class AppSettings {
     }
 
     /// Master switch for on-device Apple Intelligence text and suggestions. Siri and Spotlight answers ignore it.
+    /// Off by default. Fires only after a trip is saved, below 15% of the estimated tank.
+    var lowFuelReminderEnabled: Bool = false {
+        didSet { defaults.set(lowFuelReminderEnabled, forKey: Key.lowFuelReminderEnabled) }
+    }
+
     var intelligenceSuggestionsEnabled: Bool = true {
         didSet { defaults.set(intelligenceSuggestionsEnabled, forKey: Key.intelligenceSuggestionsEnabled) }
+    }
+
+    /// Monday 09:00 summary of the week before. Off until the user turns it on.
+    var weeklyDigestNotificationEnabled: Bool = false {
+        didSet { defaults.set(weeklyDigestNotificationEnabled, forKey: Key.weeklyDigestNotificationEnabled) }
     }
 
     /// Inclusive local start hour for the weekday work-hours heuristic (default 9).

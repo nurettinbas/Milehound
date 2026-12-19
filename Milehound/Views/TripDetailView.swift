@@ -32,6 +32,8 @@ struct TripDetailView: View {
     @Environment(\.shellPalette) private var shellPalette
     @Query private var places: [SavedPlace]
     @Bindable private var settings = AppSettings.shared
+    /// Panel edits survive a turn that rebuilds the panel in another layout.
+    @State private var editDraft = TripEditDraft()
 
     @State private var mapCameraBox = TripDetailMapCameraBox()
     /// Used so camera fit spans match the portrait map aspect.
@@ -120,6 +122,11 @@ struct TripDetailView: View {
     @Bindable private var sideColumnChrome = SideColumnChromeState.shared
     @State private var widePanelCollapsed = false
 
+    /// Same title as the list row, Siri, and Spotlight.
+    private var displayTitle: String {
+        TripTitleBuilder.displayTitle(for: trip, anchors: CommuteAnchors(places: places))
+    }
+
     var body: some View {
         tripDetailChrome(Group {
             if tripDetailRegion == .details {
@@ -169,7 +176,7 @@ struct TripDetailView: View {
         .onAppear {
             beginTripDetailSession()
         }
-        .tripOnscreenActivity(tripID: trip.id, title: MilehoundEntityMapping.tripTitle(trip))
+        .tripOnscreenActivity(tripID: trip.id, title: displayTitle)
         .onChange(of: trip.id) { oldID, newID in
             DevLog.shared.log(
                 .tripDetail,
@@ -254,6 +261,7 @@ struct TripDetailView: View {
 
                 TripDetailEditPanel(
                     trip: trip,
+                    draft: editDraft,
                     viewModel: resolvedViewModel,
                     glassFrozen: glassFrozen,
                     panelRisen: true,
@@ -329,6 +337,7 @@ struct TripDetailView: View {
         GeometryReader { geo in
             TripDetailEditPanel(
                 trip: trip,
+                draft: editDraft,
                 viewModel: resolvedViewModel,
                 glassFrozen: glassFrozen,
                 panelRisen: true,
@@ -434,6 +443,7 @@ struct TripDetailView: View {
                         }
                         TripDetailEditPanel(
                             trip: trip,
+                            draft: editDraft,
                             viewModel: resolvedViewModel,
                             glassFrozen: glassFrozen,
                             panelRisen: panelRisen,

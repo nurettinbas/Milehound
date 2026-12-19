@@ -14,17 +14,20 @@ enum IntelligenceError: Error, Equatable {
 enum IntelligenceTextTask: String, Sendable, CaseIterable {
     case recapNarrative
     case statsWhy
-    case tripTitle
     case tripNote
     case summaryNotification
+    /// List title for a trip. Its facts carry no numbers, so the guard rejects any number.
+    case tripTitle
+    case weeklyDigest
 
     var maxLength: Int {
         switch self {
-        case .recapNarrative: 320
+        case .recapNarrative: 180
         case .statsWhy: 180
-        case .tripTitle: 48
         case .tripNote: 160
         case .summaryNotification: 140
+        case .tripTitle: TripTitleBuilder.maxLength
+        case .weeklyDigest: 140
         }
     }
 }
@@ -45,6 +48,13 @@ struct IntelligenceFacts: Sendable, Hashable {
         lines.joined(separator: "\u{1F}") + "|" + languageCode
     }
 
+    /// Every number printed in `lines`, in all the ways TR and EN may write it, is allowed in the output.
+    static func derived(from lines: [String]) -> IntelligenceFacts {
+        let numbers = lines.flatMap { IntelligenceOutputGuard.numberTokens(in: $0) }
+            .flatMap { IntelligenceOutputGuard.interpretations(of: $0) }
+        return IntelligenceFacts(lines: lines, allowedNumbers: numbers)
+    }
+
     static var currentLanguageCode: String {
         SharedLanguage.locale.language.languageCode?.identifier ?? "en"
     }
@@ -62,6 +72,83 @@ struct IntelligenceParsedQuestion: Sendable, Equatable {
     var period: MilehoundQueryPeriod
     var vehicleIndex: Int?
     var expenseCategoryRaw: String?
+    var month: IntelligenceParsedMonth? = nil
+    var tripScope: IntelligenceParsedTripScope? = nil
+}
+
+/// A named month before it is pinned to a year against "now".
+struct IntelligenceParsedMonth: Sendable, Equatable {
+    var month: Int
+    /// Explicit year ("Mart 2025"), else nil.
+    var year: Int?
+    /// "geçen Mart" / "last March": one year before the latest one.
+    var previousYear: Bool = false
+
+    func resolved(now: Date, calendar: Calendar) -> MilehoundQueryMonth {
+        let mention = NaturalDateVocabulary.MonthMention(wordIndex: 0, month: month, explicitYear: year, previousYear: previousYear)
+        return MilehoundQueryMonth(year: NaturalDateVocabulary.resolvedYear(for: mention, now: now, calendar: calendar), month: month)
+    }
+}
+
+enum IntelligenceParsedTripScope: Sendable, Equatable {
+    case commute
+    case business
+
+    var tripScope: MilehoundTripScope {
+        switch self {
+        case .commute: .commute
+        case .business: .category(BuiltInCategory.businessID.uuidString)
+        }
+    }
+}
+
+/// Parts a question names, each optional. Complete when it has a topic; otherwise it can only
+/// refine the previous question.
+struct IntelligenceQuestionRefinement: Sendable, Equatable {
+    var topic: MilehoundQueryTopic?
+    var period: MilehoundQueryPeriod?
+    var month: IntelligenceParsedMonth?
+    var vehicleIndex: Int?
+    var expenseCategoryRaw: String?
+    var tripScope: IntelligenceParsedTripScope?
+
+    /// Names something a follow-up can change.
+    var refinesSomething: Bool {
+        period != nil || month != nil || vehicleIndex != nil || expenseCategoryRaw != nil || tripScope != nil
+    }
+
+    /// A full question, when the topic is known.
+    var question: IntelligenceParsedQuestion? {
+        guard let topic else { return nil }
+        return IntelligenceParsedQuestion(
+            topic: topic,
+            period: period ?? .thisMonth,
+            vehicleIndex: vehicleIndex,
+            expenseCategoryRaw: expenseCategoryRaw,
+            month: month,
+            tripScope: tripScope
+        )
+    }
+
+    /// The previous query with what this one names changed. A scope on an expense question
+    /// turns it into a trip-cost question ("Bu ay ne kadar harcadım?" → "Peki işe gidip gelmek?").
+    func applied(to previous: MilehoundQuery, vehicleIDs: [UUID], now: Date, calendar: Calendar) -> MilehoundQuery {
+        var query = previous
+        if let topic { query.topic = topic }
+        if let month {
+            query.month = month.resolved(now: now, calendar: calendar)
+        } else if let period {
+            query.period = period
+            query.month = nil
+        }
+        if let index = vehicleIndex, vehicleIDs.indices.contains(index) { query.vehicleID = vehicleIDs[index] }
+        if let expenseCategoryRaw { query.expenseCategoryRaw = expenseCategoryRaw }
+        if let tripScope {
+            query.tripScope = tripScope.tripScope
+            if !query.topic.isTripTopic { query.topic = .tripCost }
+        }
+        return query
+    }
 }
 
 protocol IntelligenceRunning: Sendable {
@@ -89,28 +176,46 @@ final class IntelligenceService {
     private let runner: any IntelligenceRunning
     private let cache: IntelligenceResultCache
     private let timeout: Duration
+    private let queue: IntelligenceCallQueue
+    private let backgroundAllowed: @MainActor () -> Bool
 
     init(
         gate: IntelligenceGate = .shared,
         runner: any IntelligenceRunning = IntelligenceRunnerFactory.make(),
         cache: IntelligenceResultCache = IntelligenceResultCache(),
-        timeout: Duration = .seconds(8)
+        timeout: Duration = .seconds(8),
+        queue: IntelligenceCallQueue = IntelligenceCallQueue(),
+        backgroundAllowed: @escaping @MainActor () -> Bool = { IntelligenceBackgroundPolicy.allowsBackgroundWork() }
     ) {
         self.gate = gate
         self.runner = runner
         self.cache = cache
         self.timeout = timeout
+        self.queue = queue
+        self.backgroundAllowed = backgroundAllowed
     }
 
     var isEnabled: Bool { gate.canGenerate }
 
+    /// Grows each time a user call cancels a running background call.
+    var preemptionCount: Int { queue.preemptionCount }
+
+    /// The gate, plus Low Power Mode and heat for background work.
+    func mayRun(_ priority: IntelligencePriority) -> Bool {
+        gate.canGenerate && (priority == .user || backgroundAllowed())
+    }
+
     /// Guarded text or `nil`. Callers show their template text on `nil`.
-    func text(for task: IntelligenceTextTask, facts: IntelligenceFacts) async -> String? {
-        guard gate.canGenerate else { return nil }
+    func text(
+        for task: IntelligenceTextTask,
+        facts: IntelligenceFacts,
+        priority: IntelligencePriority = .user
+    ) async -> String? {
+        guard mayRun(priority) else { return nil }
         let key = task.rawValue + "|" + facts.fingerprint
         if let cached = await cache.value(for: key) { return cached }
         let runner = runner
-        guard let raw = try? await withTimeout({ try await runner.text(for: task, facts: facts) }) else {
+        guard let raw = await call(priority, { try await runner.text(for: task, facts: facts) }) else {
             return nil
         }
         guard let safe = IntelligenceOutputGuard.validate(raw, allowedNumbers: facts.allowedNumbers, maxLength: task.maxLength) else {
@@ -120,13 +225,18 @@ final class IntelligenceService {
         return safe
     }
 
-    func pick(_ task: IntelligencePickTask, context: String, options: [String]) async -> Int? {
-        guard gate.canGenerate, !options.isEmpty else { return nil }
+    func pick(
+        _ task: IntelligencePickTask,
+        context: String,
+        options: [String],
+        priority: IntelligencePriority = .user
+    ) async -> Int? {
+        guard mayRun(priority), !options.isEmpty else { return nil }
         let trimmed = IntelligenceOutputGuard.clippedInput(context)
         guard !trimmed.isEmpty else { return nil }
         let runner = runner
-        let picked = try? await withTimeout({ try await runner.pick(task, context: trimmed, options: options) })
-        guard let index = picked, options.indices.contains(index) else { return nil }
+        let picked = await call(priority, { try await runner.pick(task, context: trimmed, options: options) })
+        guard let index = picked ?? nil, options.indices.contains(index) else { return nil }
         return index
     }
 
@@ -135,12 +245,29 @@ final class IntelligenceService {
         let trimmed = IntelligenceOutputGuard.clippedInput(question)
         guard !trimmed.isEmpty else { return nil }
         let runner = runner
-        guard let parsed = try? await withTimeout({
+        guard let parsed = await call(.user, {
             try await runner.parse(question: trimmed, vehicleNames: vehicleNames, categoryRaws: categoryRaws)
         }) else { return nil }
+        return Self.validated(parsed, vehicleNames: vehicleNames, categoryRaws: categoryRaws)
+    }
+
+    /// Drops any field the model filled outside the lists it was given.
+    nonisolated static func validated(
+        _ parsed: IntelligenceParsedQuestion,
+        vehicleNames: [String],
+        categoryRaws: [String]
+    ) -> IntelligenceParsedQuestion {
         var safe = parsed
         if let index = safe.vehicleIndex, !vehicleNames.indices.contains(index) { safe.vehicleIndex = nil }
         if let raw = safe.expenseCategoryRaw, !categoryRaws.contains(raw) { safe.expenseCategoryRaw = nil }
+        if let month = safe.month {
+            if !(1...12).contains(month.month) {
+                safe.month = nil
+            } else if let year = month.year, !(2000...2100).contains(year) {
+                safe.month?.year = nil
+            }
+        }
+        if !safe.topic.isTripTopic { safe.tripScope = nil }
         return safe
     }
 
@@ -148,9 +275,22 @@ final class IntelligenceService {
         await cache.removeAll()
     }
 
-    private func withTimeout<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+    /// One model call at a time, with the timeout. Nil on failure, timeout, or preemption.
+    private func call<T: Sendable>(
+        _ priority: IntelligencePriority,
+        _ work: @escaping @Sendable () async throws -> T
+    ) async -> T? {
         let timeout = timeout
-        return try await withThrowingTaskGroup(of: T.self) { group in
+        return await queue.run(priority) {
+            try await Self.withTimeout(timeout, work)
+        }
+    }
+
+    private nonisolated static func withTimeout<T: Sendable>(
+        _ timeout: Duration,
+        _ work: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await work() }
             group.addTask {
                 try await Task.sleep(for: timeout)
@@ -183,6 +323,9 @@ struct FakeIntelligenceRunner: IntelligenceRunning {
     var parsed: IntelligenceParsedQuestion? = nil
 
     func text(for task: IntelligenceTextTask, facts: IntelligenceFacts) async throws -> String {
+        if task == .tripTitle, let purpose = facts.lines.first(where: { $0.hasPrefix(IntelligenceFactsBuilder.purposePrefix) }) {
+            return String(purpose.dropFirst(IntelligenceFactsBuilder.purposePrefix.count))
+        }
         let body = facts.lines.prefix(2).joined(separator: " · ")
         return String(body.prefix(task.maxLength))
     }
@@ -225,6 +368,19 @@ struct FoundationModelsRunner: IntelligenceRunning {
         var vehicleIndex: Int
         @Guide(description: "Exact expense category key from the list, or empty.")
         var category: String
+        @Guide(description: "Month number 1-12 when the question names a month, else 0.")
+        var month: Int
+        @Guide(description: "Four-digit year when the question names one, else 0.")
+        var year: Int
+        @Guide(description: "Which trips: all, commute (home and work), or business trips.")
+        var scope: Scope
+    }
+
+    @Generable
+    enum Scope {
+        case all
+        case commute
+        case business
     }
 
     @Generable
@@ -245,6 +401,7 @@ struct FoundationModelsRunner: IntelligenceRunning {
         case nextService
         case lastFillUp
         case fuelRange
+        case tripCost
     }
 
     @Generable
@@ -292,7 +449,8 @@ struct FoundationModelsRunner: IntelligenceRunning {
             model: model,
             instructions: """
             Map a driver's question about their own trips and vehicle costs to fixed fields. \
-            Do not answer the question and do not produce numbers. The question may be Turkish or English.
+            Do not answer the question and do not compute amounts. The question may be Turkish or English. \
+            Questions about what trips or commuting cost use tripCost; expense questions use the expense topics.
             """
         )
         let vehicles = vehicleNames.enumerated().map { "\($0.offset): \($0.element)" }.joined(separator: "\n")
@@ -302,11 +460,18 @@ struct FoundationModelsRunner: IntelligenceRunning {
             options: GenerationOptions(temperature: 0)
         )
         let content = response.content
+        let scope: IntelligenceParsedTripScope? = switch content.scope {
+        case .all: nil
+        case .commute: .commute
+        case .business: .business
+        }
         return IntelligenceParsedQuestion(
             topic: Self.topic(content.topic),
             period: Self.period(content.period),
             vehicleIndex: content.vehicleIndex >= 0 ? content.vehicleIndex : nil,
-            expenseCategoryRaw: content.category.isEmpty ? nil : content.category
+            expenseCategoryRaw: content.category.isEmpty ? nil : content.category,
+            month: content.month > 0 ? IntelligenceParsedMonth(month: content.month, year: content.year > 0 ? content.year : nil) : nil,
+            tripScope: scope
         )
     }
 
@@ -314,11 +479,18 @@ struct FoundationModelsRunner: IntelligenceRunning {
         let language = languageCode == "tr" ? "Turkish" : "English"
         let goal: String
         switch task {
-        case .recapNarrative: goal = "Write a warm two-sentence summary of the driver's year."
+        case .recapNarrative: goal = "Write one or two short, warm sentences summarising the driver's year."
         case .statsWhy: goal = "Explain in one sentence why this period's value changed."
-        case .tripTitle: goal = "Write a title of at most five words for this trip."
-        case .tripNote: goal = "Write a one-sentence note describing this trip."
+        case .tripNote: goal = "Write a short one-sentence note describing this trip, as the driver would write it in their log."
         case .summaryNotification: goal = "Write a one-sentence notification body summarising this period."
+        case .weeklyDigest: goal = """
+            Write one short, friendly sentence about the driver's last seven days next to the week before. \
+            Describe, never judge: no advice, no praise or blame.
+            """
+        case .tripTitle: goal = """
+            Write a title of two to five words for this trip, saying what it was for, like a heading \
+            in a driving log. No numbers, no street addresses, no quotes, no final full stop.
+            """
         }
         return """
         \(goal) Write in \(language). Use only the facts given. Copy any number exactly as written in the facts; \
@@ -344,6 +516,7 @@ struct FoundationModelsRunner: IntelligenceRunning {
         case .nextService: .nextService
         case .lastFillUp: .lastFillUp
         case .fuelRange: .fuelRange
+        case .tripCost: .tripCost
         }
     }
 

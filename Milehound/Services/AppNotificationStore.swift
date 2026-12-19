@@ -12,6 +12,7 @@ enum AppNotificationKind: String {
     case vehicleCareReminder
     case achievementUnlocked
     case yearRecapReady
+    case weeklyDigest
 
     var systemImage: String {
         switch self {
@@ -25,6 +26,7 @@ enum AppNotificationKind: String {
         case .vehicleCareReminder: "wrench.and.screwdriver.fill"
         case .achievementUnlocked: "medal.fill"
         case .yearRecapReady: "sparkles"
+        case .weeklyDigest: "calendar"
         }
     }
 
@@ -40,6 +42,7 @@ enum AppNotificationKind: String {
         case .vehicleCareReminder: "orange"
         case .achievementUnlocked: "gold"
         case .yearRecapReady: "purple"
+        case .weeklyDigest: "blue"
         }
     }
 }
@@ -50,6 +53,7 @@ enum NotificationRoute: Equatable {
     case trip(UUID)
     case achievements
     case recap
+    case trips
     case none
 
     static func resolve(
@@ -77,6 +81,8 @@ enum NotificationRoute: Equatable {
             return .achievements
         case TripNotificationService.openRecapAction:
             return .recap
+        case TripNotificationService.openTripsAction:
+            return .trips
         default:
             if let tripID {
                 return .trip(tripID)
@@ -98,6 +104,8 @@ enum NotificationRoute: Equatable {
             TabSelection.shared.openStats(anchor: .achievements)
         case .recap:
             TabSelection.shared.openStats(anchor: .recap)
+        case .trips:
+            TabSelection.shared.openTrips()
         case .none:
             break
         }
@@ -280,6 +288,7 @@ final class AppNotificationStore {
 
     private func kindForIdentifier(_ identifier: String) -> AppNotificationKind {
         if identifier.contains(".recap.") { return .yearRecapReady }
+        if identifier.contains(".weekly.") { return .weeklyDigest }
         if identifier.contains(".achievement.") { return .achievementUnlocked }
         if identifier.contains("started") { return .tripStarted }
         if identifier.contains("ended") { return .tripEnded }
@@ -322,6 +331,9 @@ final class AppNotificationStore {
         if identifier.contains(".recap.") {
             return TripNotificationService.openRecapAction
         }
+        if identifier.contains(".weekly.") {
+            return TripNotificationService.openTripsAction
+        }
         if identifier.contains(".achievement.") {
             return TripNotificationService.openAchievementsAction
         }
@@ -338,6 +350,7 @@ final class AppNotificationStore {
         switch AppNotificationKind(rawValue: kind) {
         case .vehicleCareReminder: VehicleCareNotificationScheduler.openVehicleCareAction
         case .yearRecapReady: TripNotificationService.openRecapAction
+        case .weeklyDigest: TripNotificationService.openTripsAction
         case .achievementUnlocked: TripNotificationService.openAchievementsAction
         case .pairingSuggestion: TripNotificationService.openPairingAction
         case .tripStarted, .tripEnded, .tripsMerged, .orphanStale:

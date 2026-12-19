@@ -18,8 +18,11 @@ enum IntelligenceUITestSupport {
 
     static var seedsFillUps: Bool { has("-UITesting.fillUpSeed") }
     static var seedsExpenseQA: Bool { has("-UITesting.expenseQASeed") }
+    /// Home and Work plus commutes in the latest March and February.
+    static var seedsCommute: Bool { has("-UITesting.commuteSeed") }
     static var turnsAppLockOn: Bool { has("-UITesting.appLockOn") }
-    static var forcesHingePartial: Bool { has("-UITesting.hingePartial") }
+    /// The simulator never reports the hinge, so it reads as half open unless this is passed.
+    static var forcesHingeFullyOpen: Bool { has("-UITesting.hingeFullyOpen") }
 
     static var forcedStatus: IntelligenceStatus? {
         if forcesUnavailable { return .deviceNotEligible }

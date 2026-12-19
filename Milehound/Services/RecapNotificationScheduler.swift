@@ -71,17 +71,23 @@ enum RecapNotificationScheduler {
         }
 
         if fireDate > now {
-            schedule(year: plan.year, fireDate: fireDate, calendar: calendar)
+            schedule(year: plan.year, fireDate: fireDate, calendar: calendar, body: notificationBody(year: plan.year))
         } else if RecapNotificationPolicy.catchUpYear(now: now, calendar: calendar) == plan.year {
             deliverCatchUp(year: plan.year)
         }
     }
 
-    private static func schedule(year: Int, fireDate: Date, calendar: Calendar) {
+    /// Generated only while the app is in the foreground and unlocked; otherwise the fixed text.
+    @MainActor
+    private static func notificationBody(year: Int) -> String {
+        YearRecapNarrative.cachedNotificationBody(year: year) ?? L10n.string("premium.recap.notification.body")
+    }
+
+    private static func schedule(year: Int, fireDate: Date, calendar: Calendar, body: String) {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized
                     || settings.authorizationStatus == .provisional else { return }
-            let content = makeContent(year: year, inboxRecorded: false)
+            let content = makeContent(year: year, body: body, inboxRecorded: false)
             var components = calendar.dateComponents([.year, .month, .day], from: fireDate)
             components.hour = 9
             components.minute = 0
@@ -99,7 +105,7 @@ enum RecapNotificationScheduler {
     private static func deliverCatchUp(year: Int) {
         UserDefaults.standard.set(true, forKey: RecapNotificationPolicy.notifiedKey(for: year))
         let title = L10n.recapNotificationTitle(year)
-        let body = L10n.string("premium.recap.notification.body")
+        let body = notificationBody(year: year)
         AppNotificationStore.shared.record(
             kind: .yearRecapReady,
             title: title,
@@ -107,7 +113,7 @@ enum RecapNotificationScheduler {
             action: TripNotificationService.openRecapAction,
             target: String(year)
         )
-        let content = makeContent(year: year, inboxRecorded: true)
+        let content = makeContent(year: year, body: body, inboxRecorded: true)
         let request = UNNotificationRequest(
             identifier: notificationIdentifier(year: year),
             content: content,
@@ -116,11 +122,12 @@ enum RecapNotificationScheduler {
         UNUserNotificationCenter.current().add(request)
     }
 
-    private static func makeContent(year: Int, inboxRecorded: Bool) -> UNMutableNotificationContent {
+    private static func makeContent(year: Int, body: String, inboxRecorded: Bool) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = L10n.recapNotificationTitle(year)
-        content.body = L10n.string("premium.recap.notification.body")
+        content.body = body
         content.sound = .default
+        content.apply(.recap)
         var userInfo: [String: Any] = [
             TripNotificationService.actionUserInfoKey: TripNotificationService.openRecapAction,
             yearUserInfoKey: String(year),

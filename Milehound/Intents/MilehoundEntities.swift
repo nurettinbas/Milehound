@@ -6,27 +6,20 @@ import SwiftData
 /// Shared model → entity mapping for queries, Spotlight, and onscreen awareness.
 /// Trip titles use locality names only (never street addresses); privacy-zone places are never exposed.
 enum MilehoundEntityMapping {
-    static func trip(_ trip: Trip) -> TripEntity {
+    static func trip(_ trip: Trip, anchors: CommuteAnchors?) -> TripEntity {
         TripEntity(
             id: trip.id,
-            title: tripTitle(trip),
+            title: TripTitleBuilder.displayTitle(for: trip, anchors: anchors),
             date: trip.startedAt,
             distanceKm: trip.distanceMeters / 1_000
         )
     }
 
-    static func tripTitle(_ trip: Trip) -> String {
-        if let label = trip.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
-            return label
-        }
-        let start = trip.startLocality ?? ""
-        let end = trip.endLocality ?? ""
-        switch (start.isEmpty, end.isEmpty) {
-        case (false, false) where start != end: return "\(start) → \(end)"
-        case (false, _): return start
-        case (_, false): return end
-        default: return L10n.string("intent.trip.untitled")
-        }
+    /// Entities for many trips with one Home/Work lookup, so Siri and Spotlight show the list's titles.
+    static func trips(_ trips: [Trip], in context: ModelContext) -> [TripEntity] {
+        guard !trips.isEmpty else { return [] }
+        let anchors = CommuteAnchors.saved(in: context)
+        return trips.map { trip($0, anchors: anchors) }
     }
 
     static func place(_ place: SavedPlace) -> PlaceEntity? {
@@ -122,27 +115,24 @@ struct TripEntityQuery: EntityPropertyQuery, EntityStringQuery {
     static let searchLimit = 50
     static let propertyScanLimit = 2_000
 
-    static var properties: QueryProperties {
-        QueryProperties {
-            Property(\TripEntity.$distanceKm) {
-                GreaterThanOrEqualToComparator { TripEntityFilter.minKm($0) }
-                LessThanOrEqualToComparator { TripEntityFilter.maxKm($0) }
-            }
-            Property(\TripEntity.$date) {
-                GreaterThanOrEqualToComparator { TripEntityFilter.after($0) }
-                LessThanOrEqualToComparator { TripEntityFilter.before($0) }
-            }
-            Property(\TripEntity.$title) {
-                ContainsComparator { TripEntityFilter.titleContains($0) }
-            }
+    // Xcode 26's App Intents metadata export only reads the `static let x = QueryProperties { … }` form.
+    static let properties = QueryProperties {
+        Property(\TripEntity.$distanceKm) {
+            GreaterThanOrEqualToComparator { TripEntityFilter.minKm($0) }
+            LessThanOrEqualToComparator { TripEntityFilter.maxKm($0) }
+        }
+        Property(\TripEntity.$date) {
+            GreaterThanOrEqualToComparator { TripEntityFilter.after($0) }
+            LessThanOrEqualToComparator { TripEntityFilter.before($0) }
+        }
+        Property(\TripEntity.$title) {
+            ContainsComparator { TripEntityFilter.titleContains($0) }
         }
     }
 
-    static var sortingOptions: SortingOptions {
-        SortingOptions {
-            SortableBy(\TripEntity.$date)
-            SortableBy(\TripEntity.$distanceKm)
-        }
+    static let sortingOptions = SortingOptions {
+        SortableBy(\TripEntity.$date)
+        SortableBy(\TripEntity.$distanceKm)
     }
 
     func entities(for identifiers: [UUID]) async throws -> [TripEntity] {
@@ -190,7 +180,7 @@ struct TripEntityQuery: EntityPropertyQuery, EntityStringQuery {
         guard AppDataAccessPolicy.mayRevealPrivateData else { return [] }
         let wanted = ids
         let descriptor = FetchDescriptor<Trip>(predicate: #Predicate { wanted.contains($0.id) })
-        return ((try? context.fetch(descriptor)) ?? []).map(MilehoundEntityMapping.trip)
+        return MilehoundEntityMapping.trips((try? context.fetch(descriptor)) ?? [], in: context)
     }
 
     @MainActor
@@ -201,7 +191,7 @@ struct TripEntityQuery: EntityPropertyQuery, EntityStringQuery {
             sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
         )
         descriptor.fetchLimit = limit
-        return ((try? context.fetch(descriptor)) ?? []).map(MilehoundEntityMapping.trip)
+        return MilehoundEntityMapping.trips((try? context.fetch(descriptor)) ?? [], in: context)
     }
 
     @MainActor

@@ -64,8 +64,23 @@ final class TipJarStoreTests: XCTestCase {
     func testTipFinishesTheTransaction() async throws {
         let fetched = try await loadProducts(["com.milehound.app.tip.small"])
         let product = try XCTUnwrap(fetched.first)
+        // A runner that cannot save the session config keeps dialogs on; the purchase sheet then blocks the host app.
+        if session?.disableDialogs != true {
+            throw XCTSkip("StoreKit test session could not disable dialogs on this runner; run from Xcode.")
+        }
         let store = TipJarStore()
-        let succeeded = await store.tip(product)
+        // When the session cannot save its settings, dialogs stay on and the purchase waits on a sheet forever.
+        let done = expectation(description: "purchase finished")
+        let purchase = Task { @MainActor in
+            let succeeded = await store.tip(product)
+            done.fulfill()
+            return succeeded
+        }
+        if await XCTWaiter().fulfillment(of: [done], timeout: 15) != .completed {
+            purchase.cancel()
+            throw XCTSkip("StoreKit test session could not disable dialogs on this runner; run from Xcode.")
+        }
+        let succeeded = await purchase.value
         XCTAssertTrue(succeeded)
         XCTAssertNil(store.purchasingID)
 

@@ -79,19 +79,23 @@ enum TripMergeCore {
         var sequence = 0
         var totalDistance = 0.0
         var maxSpeed: Double = 0
+        var movedPoints: [TripPoint] = []
+        movedPoints.reserveCapacity(completed.reduce(0) { $0 + $1.points.count })
 
         for (index, trip) in completed.enumerated() {
             let next = index + 1 < completed.count ? completed[index + 1] : nil
-            copyLeg(
+            moveLeg(
                 trip,
                 next: next,
                 into: merged,
+                movedPoints: &movedPoints,
                 sequence: &sequence,
                 totalDistance: &totalDistance,
                 maxSpeed: &maxSpeed,
                 context: context
             )
         }
+        attachMovedPoints(movedPoints, to: merged)
 
         finalizeMergedTrip(
             merged,
@@ -146,28 +150,23 @@ enum TripMergeCore {
         }
     }
 
-    /// Yields on the merge worker every this many copied GPS points so a dense first
-    /// leg cannot stall the progress overlay until the whole history is inserted.
+    /// Yields on the merge worker every this many moved GPS points so a dense first
+    /// leg cannot stall the progress overlay until the whole history is renumbered.
     static let pointCopyYieldInterval = 500
 
-    /// Copies one chronological leg onto `merged`.
-    static func copyLeg(
+    /// Moves one chronological leg onto `merged`.
+    static func moveLeg(
         _ trip: Trip,
         next: Trip?,
         into merged: Trip,
+        movedPoints: inout [TripPoint],
         sequence: inout Int,
         totalDistance: inout Double,
         maxSpeed: inout Double,
         context: ModelContext
     ) {
         for point in trip.sortedPoints {
-            insertCopiedPoint(
-                point,
-                into: merged,
-                sequence: &sequence,
-                maxSpeed: &maxSpeed,
-                context: context
-            )
+            movePoint(point, into: &movedPoints, sequence: &sequence, maxSpeed: &maxSpeed)
         }
         finishCopiedLeg(
             trip,
@@ -178,25 +177,27 @@ enum TripMergeCore {
         )
     }
 
-    static func insertCopiedPoint(
+    /// Gives a leg's GPS point its place in the merged trip. The point itself is kept, not copied:
+    /// copying every point and then deleting the originals made a merge slow and memory-hungry.
+    /// The stored coordinates, times and speeds stay exactly as recorded; only `sequence` changes.
+    static func movePoint(
         _ point: TripPoint,
-        into merged: Trip,
+        into movedPoints: inout [TripPoint],
         sequence: inout Int,
-        maxSpeed: inout Double,
-        context: ModelContext
+        maxSpeed: inout Double
     ) {
-        let newPoint = TripPoint(
-            timestamp: point.timestamp,
-            latitude: point.latitude,
-            longitude: point.longitude,
-            sequence: sequence,
-            speedMps: point.speedMps,
-            trip: merged
-        )
+        point.sequence = sequence
         sequence += 1
-        // `trip:` already wires the inverse relationship — no `merged.points.append`.
-        context.insert(newPoint)
+        movedPoints.append(point)
         if let speed = point.speedMps { maxSpeed = max(maxSpeed, speed) }
+    }
+
+    /// Wires every moved point to the merged trip in one assignment. Wiring them one by one made
+    /// SwiftData update the growing inverse array each time. Nothing is saved before this runs,
+    /// so a failed merge leaves the stored legs untouched.
+    static func attachMovedPoints(_ movedPoints: [TripPoint], to merged: Trip) {
+        merged.points = movedPoints
+        merged.invalidatePointCaches()
     }
 
     static func finishCopiedLeg(
@@ -227,6 +228,9 @@ enum TripMergeCore {
         trip.invalidatePointCaches()
         let successor = TripFuelDependencyService.successor(of: trip, in: context)
         TripRollupDelta.remove(trip, in: context)
+        // The leg's points now belong to the merged trip. Empty the list first so the
+        // cascade delete below cannot take them along.
+        trip.points = []
         context.delete(trip)
         if let successor {
             TripFuelDependencyService.recompute(successor, in: context)
@@ -361,17 +365,18 @@ actor TripMergeWorker {
         var sequence = 0
         var totalDistance = 0.0
         var maxSpeed: Double = 0
+        var movedPoints: [TripPoint] = []
+        movedPoints.reserveCapacity(completed.reduce(0) { $0 + $1.points.count })
 
         for (index, trip) in completed.enumerated() {
             let next = index + 1 < completed.count ? completed[index + 1] : nil
             let points = trip.sortedPoints
             for (offset, point) in points.enumerated() {
-                TripMergeCore.insertCopiedPoint(
+                TripMergeCore.movePoint(
                     point,
-                    into: merged,
+                    into: &movedPoints,
                     sequence: &sequence,
-                    maxSpeed: &maxSpeed,
-                    context: modelContext
+                    maxSpeed: &maxSpeed
                 )
                 if (offset + 1).isMultiple(of: TripMergeCore.pointCopyYieldInterval) {
                     await Task.yield()
@@ -387,6 +392,7 @@ actor TripMergeWorker {
             // Let the awaiting MainActor keep the progress overlay alive between legs.
             await Task.yield()
         }
+        TripMergeCore.attachMovedPoints(movedPoints, to: merged)
 
         TripMergeCore.finalizeMergedTrip(
             merged,

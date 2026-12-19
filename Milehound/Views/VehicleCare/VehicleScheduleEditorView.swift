@@ -237,6 +237,7 @@ struct VehicleScheduleEditorView: View {
                             format: .number
                         )
                         .keyboardType(.numberPad)
+                        .writingToolsDisabledIfAvailable()
                         .multilineTextAlignment(.trailing)
                         .glassInputField()
                         .frame(maxWidth: 140)
@@ -282,6 +283,7 @@ struct VehicleScheduleEditorView: View {
                     TextField("", text: draftBinding(\.notes), axis: .vertical)
                         .lineLimit(2...4)
                         .focused($focusedField, equals: .notes)
+                        .writingToolsCompleteIfAvailable()
                 }
                 .glassRow(position: .last)
             }

@@ -623,8 +623,30 @@ struct StatsView: View {
             accessibilityIdentifier: "stats.section.summary.metrics",
             contentInset: StatsCardTokens.summaryGridInset
         ) {
-            summaryMetricsGrid(currencyCode: currencyCode)
+            VStack(alignment: .leading, spacing: 0) {
+                summaryMetricsGrid(currencyCode: currencyCode)
+                if let statsWhyInput {
+                    StatsWhyLineView(input: statsWhyInput)
+                }
+            }
         }
+    }
+
+    /// Nil while loading or when the model cannot run, so the card keeps its usual height.
+    private var statsWhyInput: StatsWhyInput? {
+        guard !showsSummarySkeleton, snapshot != nil, IntelligenceGate.shared.canGenerate else { return nil }
+        return StatsWhyInput(
+            periodLabel: statsSummaryScopeLabel,
+            distanceMeters: snap.stats.totalDistanceMeters,
+            previousDistanceMeters: snap.previousStats.totalDistanceMeters,
+            distancePercent: snap.distanceTrend?.percent,
+            tripCount: snap.stats.tripCount,
+            previousTripCount: snap.previousStats.tripCount,
+            drivingDays: snap.drivingDayCount,
+            previousDrivingDays: snap.previousDrivingDayCount,
+            nightDistanceMeters: snap.stats.nightDistanceMeters,
+            topFuelFactors: snap.stats.topFuelFactors
+        )
     }
 
     private func statsPinnedSection<Content: View>(
@@ -901,7 +923,14 @@ struct StatsView: View {
                     }
                 }
             }
+
+            if IntelligenceGate.shared.canGenerate {
+                AssistantEntryButton(contextVehicleID: selectedVehicleID)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
+        // Contain, so the card's identifier does not replace its controls' own (Ask, filters).
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stats.filters.card")
         .animation(reduceMotion ? nil : MilehoundMotion.gentle, value: selectedPeriod)
         .task(id: vehiclePhotoPrefetchID) {

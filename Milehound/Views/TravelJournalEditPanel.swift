@@ -9,6 +9,8 @@ enum TravelJournalCornerMode: Equatable {
 struct TravelJournalEditPanel: View {
     @Bindable var journal: TravelJournal
     let trips: [Trip]
+    /// Precomputed by the detail view. `nil` groups `trips` here (previews and tests).
+    var dayGroups: [TravelJournalDayGroup]? = nil
     let selectedTripID: UUID?
     let places: [SavedPlace]
     let restHeight: CGFloat
@@ -135,13 +137,13 @@ struct TravelJournalEditPanel: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: fillsColumn ? .infinity : nil)
-        .frame(height: fillsColumn ? nil : restHeight)
+        .frame(height: fillsColumn || restHeight <= 0 ? nil : restHeight)
         .animation(reduceMotion || fillsColumn ? nil : MilehoundMotion.sheetRise, value: isExpanded)
     }
 
     /// Day labels are rows, not plain-list section headers, so none of them pins under the grabber.
     private var cornerTripRows: some View {
-        ForEach(dayGroups, id: \.day) { group in
+        ForEach(resolvedDayGroups, id: \.day) { group in
             Text(DateFormatters.tripDateOnly.string(from: group.day))
                 .font(.caption.weight(.semibold))
                 .glassSecondaryInk()
@@ -162,7 +164,7 @@ struct TravelJournalEditPanel: View {
     }
 
     private var tripSections: some View {
-        ForEach(dayGroups, id: \.day) { group in
+        ForEach(resolvedDayGroups, id: \.day) { group in
             Section {
                 ForEach(group.trips, id: \.id) { trip in
                     tripRow(trip)
@@ -294,7 +296,7 @@ struct TravelJournalEditPanel: View {
         }
         .buttonStyle(.glassPlainHit)
         .accessibilityIdentifier(cornerMode != nil ? "journal.cornerCard.member" : "journal.member.\(trip.id.uuidString)")
-        .animation(reduceMotion ? nil : MilehoundMotion.gentle, value: selectedTripID)
+        .animation(reduceMotion ? nil : MilehoundMotion.gentle, value: isSelected)
         .listRowInsets(
             EdgeInsets(
                 top: 3,
@@ -322,12 +324,8 @@ struct TravelJournalEditPanel: View {
         }
     }
 
-    private var dayGroups: [(day: Date, trips: [Trip])] {
-        let calendar = Calendar.current
-        let grouped = Dictionary(grouping: trips) { calendar.startOfDay(for: $0.startedAt) }
-        return grouped.keys.sorted(by: >).map { day in
-            (day, (grouped[day] ?? []).sorted { $0.startedAt > $1.startedAt })
-        }
+    private var resolvedDayGroups: [TravelJournalDayGroup] {
+        dayGroups ?? TravelJournalDayGroup.groups(for: trips)
     }
 
     /// Phone uses the caption chips. The upright Duo card is narrower, so the row
@@ -395,6 +393,21 @@ struct TravelJournalEditPanel: View {
         .padding(.vertical, verticalPad)
         .background {
             Capsule().fill(MilehoundBrandColors.brandBottom.opacity(0.12))
+        }
+    }
+}
+
+/// One day of journal members, newest first. Built once per member change by the detail view.
+struct TravelJournalDayGroup: Identifiable {
+    let day: Date
+    let trips: [Trip]
+
+    var id: Date { day }
+
+    static func groups(for trips: [Trip], calendar: Calendar = .current) -> [TravelJournalDayGroup] {
+        let grouped = Dictionary(grouping: trips) { calendar.startOfDay(for: $0.startedAt) }
+        return grouped.keys.sorted(by: >).map { day in
+            TravelJournalDayGroup(day: day, trips: (grouped[day] ?? []).sorted { $0.startedAt > $1.startedAt })
         }
     }
 }

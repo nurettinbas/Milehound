@@ -1961,7 +1961,9 @@ struct LiveFollowRouteCard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .foregroundStyle(Color.white)
+            .foregroundStyle(Color.white)
+        // A folded U-turn's sentence is the action itself; it is not repeated under the headline.
+        let showsSentence = metrics.showsSentence && !moment && maneuver.instruction != kind.actionTitle
 
         VStack(alignment: .leading, spacing: 6) {
             switch metrics.layout {
@@ -1971,7 +1973,7 @@ struct LiveFollowRouteCard: View {
                     headline
                     Spacer(minLength: 0)
                 }
-                if metrics.showsSentence, !moment {
+                if showsSentence {
                     sentence(maneuver.instruction, metrics: metrics)
                 }
             case .inline:
@@ -1979,7 +1981,7 @@ struct LiveFollowRouteCard: View {
                     glyph
                     headline
                         .fixedSize(horizontal: true, vertical: false)
-                    if metrics.showsSentence, !moment {
+                    if showsSentence {
                         Rectangle()
                             .fill(Color.white.opacity(0.22))
                             .frame(width: 0.5, height: metrics.heroGlyph * 0.8)

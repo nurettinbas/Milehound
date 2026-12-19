@@ -17,9 +17,57 @@ enum MilehoundQueryFormatter {
     static func facts(for answer: MilehoundQueryAnswer) -> IntelligenceFacts {
         var lines = [sentence(for: answer)]
         lines += answer.rows.map { "\(label($0.label)): \(text($0.value))" + ($0.share.map { " (\(percentText($0 * 100)))" } ?? "") }
-        let numbers = lines.flatMap { IntelligenceOutputGuard.numberTokens(in: $0) }
-            .flatMap { IntelligenceOutputGuard.interpretations(of: $0) }
-        return IntelligenceFacts(lines: lines, allowedNumbers: numbers)
+        return IntelligenceFacts.derived(from: lines)
+    }
+
+    /// The window a query covers: "March 2026" for a named month, else the period name.
+    static func periodName(for query: MilehoundQuery) -> String {
+        guard let month = query.month,
+              let date = Calendar.current.date(from: DateComponents(year: month.year, month: month.month, day: 1))
+        else { return periodName(query.period) }
+        return date.formatted(Date.FormatStyle().month(.wide).year().locale(DateFormatters.currentLocale))
+    }
+
+    /// Period plus the trip scope, as shown inside an answer's parentheses.
+    static func windowLabel(for query: MilehoundQuery) -> String {
+        guard query.topic.isTripTopic, let scope = scopeName(query.tripScope) else { return periodName(for: query) }
+        return periodName(for: query) + ", " + scope
+    }
+
+    static func scopeName(_ scope: MilehoundTripScope) -> String? {
+        switch scope {
+        case .all: nil
+        case .commute: L10n.string("query.scope.commute")
+        case .category(let key): key == BuiltInCategory.businessID.uuidString ? L10n.string("query.scope.business") : nil
+        }
+    }
+
+    static func topicName(_ topic: MilehoundQueryTopic) -> String {
+        L10n.string("query.topic.\(topic.rawValue)")
+    }
+
+    /// How the Ask panel read the question: "March 2026 · Commute · Trip cost". Shown above the
+    /// answer so a follow-up's change is visible.
+    static func interpretation(for query: MilehoundQuery, vehicleName: String?) -> String {
+        var parts = [capitalizedFirst(query.topic.ignoresPeriod ? nil : periodName(for: query))]
+        if query.topic.isTripTopic { parts.append(capitalizedFirst(scopeName(query.tripScope))) }
+        parts.append(vehicleName)
+        parts.append(topicName(query.topic))
+        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// One line under a commute answer saying which trips were counted.
+    static func basisNote(_ basis: MilehoundScopeBasis?) -> String? {
+        switch basis {
+        case .savedPlaces: L10n.string("query.basis.saved_places")
+        case .businessCategory: L10n.string("query.basis.business_category")
+        case nil: nil
+        }
+    }
+
+    private static func capitalizedFirst(_ text: String?) -> String? {
+        guard let text, let first = text.first else { return text }
+        return String(first).uppercased(with: DateFormatters.currentLocale) + text.dropFirst()
     }
 
     static func periodName(_ period: MilehoundQueryPeriod) -> String {
@@ -78,12 +126,18 @@ enum MilehoundQueryFormatter {
     private static func coreSentence(for answer: MilehoundQueryAnswer) -> String {
         let query = answer.query
         if answer.needsSetup {
-            return query.topic == .fuelRange
-                ? L10n.string("query.answer.fuel_range.setup")
-                : L10n.string("query.answer.next_service.setup")
+            switch query.topic {
+            case .fuelRange: return L10n.string("query.answer.fuel_range.setup")
+            case .tripCost: return L10n.string("query.answer.trip_cost.setup")
+            default: return L10n.string("query.answer.next_service.setup")
+            }
         }
-        guard let primary = answer.primary else { return L10n.string("query.answer.empty") }
-        let period = periodName(query.period)
+        let period = windowLabel(for: query)
+        guard let primary = answer.primary else {
+            return query.topic.isTripTopic && query.tripScope != .all
+                ? format("query.answer.scope_empty", period)
+                : L10n.string("query.answer.empty")
+        }
         let primaryText = text(primary)
         let secondaryText = answer.secondary.map(text)
         let rowsText = answer.rows.map { "\(label($0.label)) \(text($0.value))" }.joined(separator: ", ")
@@ -150,6 +204,8 @@ enum MilehoundQueryFormatter {
             }
         case .fuelRange:
             return format("query.answer.fuel_range", primaryText, secondaryText ?? "")
+        case .tripCost:
+            return format("query.answer.trip_cost", period, primaryText, secondaryText ?? "", answer.tertiary.map(text) ?? "")
         }
     }
 

@@ -519,6 +519,7 @@ struct NotificationsListView: View {
         case .pairingSuggestion: .blue
         case .achievementUnlocked: Color(red: 0.85, green: 0.65, blue: 0.18)
         case .yearRecapReady: Color(red: 0.62, green: 0.42, blue: 0.86)
+        case .weeklyDigest: .blue
         case .vehicleCareReminder:
             isVehicleCareOverdue(body) ? .red : .orange
         }

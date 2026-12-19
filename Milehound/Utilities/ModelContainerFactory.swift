@@ -6,7 +6,7 @@ enum ModelContainerFactory {
     private static let schemaVersionKey = "milehound.swiftdata.schemaVersion"
     private static let recoveryNoticeKey = "store.recovery.notice.shown"
     private static let minimumBackupBytesForNotice: Int64 = 8_192
-    static let currentSchemaVersion = 26
+    static let currentSchemaVersion = 27
 
     static var storeURL: URL {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

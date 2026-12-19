@@ -432,21 +432,47 @@ enum MilehoundSchemaV26: VersionedSchema {
     }
 }
 
+/// Adds optional `Trip.labelOriginRaw` (who wrote the trip title). Existing trips open with `nil`;
+/// `label` and every other field are untouched. Nothing is renamed or backfilled.
+enum MilehoundSchemaV27: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(27, 0, 0) }
+
+    static var models: [any PersistentModel.Type] {
+        [
+            Trip.self,
+            TripPoint.self,
+            SavedPlace.self,
+            TripStop.self,
+            UserCategory.self,
+            MatchedRoutePoint.self,
+            VehicleProfile.self,
+            TripDailyRollup.self,
+            VehicleSchedule.self,
+            VehicleExpense.self,
+            TravelJournal.self,
+            FrequentRouteAggregate.self,
+            AchievementProgress.self,
+            VisitedLocality.self,
+            VehicleFuelCalibration.self,
+        ]
+    }
+}
+
 /// Schema history used by in-memory migration tests.
 /// Do not pass `MilehoundMigrationPlan` to a runtime disk `ModelContainer` — SwiftData aborts with
 /// "Duplicate version checksums detected" when multiple enums reference the same live `@Model` types.
-/// Tip schema must be a single live-model enum (V26); V11–V25 stay for older in-memory test containers.
+/// Tip schema must be a single live-model enum (V27); V11–V26 stay for older in-memory test containers.
 enum MilehoundMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [MilehoundSchemaV5.self, MilehoundSchemaV26.self]
+        [MilehoundSchemaV5.self, MilehoundSchemaV27.self]
     }
 
     static var stages: [MigrationStage] {
-        [migrateV5toV26]
+        [migrateV5toV27]
     }
 
-    static let migrateV5toV26 = MigrationStage.lightweight(
+    static let migrateV5toV27 = MigrationStage.lightweight(
         fromVersion: MilehoundSchemaV5.self,
-        toVersion: MilehoundSchemaV26.self
+        toVersion: MilehoundSchemaV27.self
     )
 }

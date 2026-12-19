@@ -159,7 +159,70 @@ final class TurnApproachSnapshotTests: XCTestCase {
         return store
     }
 
+    /// A median U-turn as MapKit sends it, folded by `ManeuverMerge`, then the destination.
+    private func uTurnStore(_ state: TurnApproachState) async -> PlannedRouteStore {
+        let origin = CLLocationCoordinate2D(latitude: 41, longitude: 29)
+        let destination = PlannedRouteDestination(
+            id: "place.office",
+            name: "Office",
+            coordinate: CLLocationCoordinate2D(latitude: 41.01, longitude: 29)
+        )
+        let route = DrivingRoute(
+            coordinates: [origin, destination.coordinate],
+            distanceMeters: 12_400,
+            expectedTravelTime: 1_080,
+            steps: ManeuverMerge.mergingUTurns([
+                RouteStep(instruction: "", distanceMeters: 0),
+                RouteStep(instruction: "Turn left", distanceMeters: 80, turnAngle: -90),
+                RouteStep(instruction: "Bear left", distanceMeters: 20, turnAngle: -90),
+                RouteStep(instruction: "The destination is on your right", distanceMeters: 12_300),
+            ])
+        )
+        let store = PlannedRouteStore(provider: FixedRouteProvider(route: route), isConnected: { true })
+        let fixed = Date(timeIntervalSince1970: 1_700_000_000)
+        store.now = { fixed }
+        store.setDestination(destination, origin: origin)
+        await store.requestTask?.value
+        store.setTurnApproachForPreview(state)
+        return store
+    }
+
     // MARK: Tests
+
+    /// The folded U-turn on phones and every Duo posture: one U glyph, the action as the headline,
+    /// no repeated sentence, no "Then" chip; the moment glyph clears the card, HUD, and hinge.
+    func testUTurnCardAcrossPhoneAndDuo() async {
+        let names: Set<String> = [
+            "se", "15", "15-landscape", "duo-closed-portrait", "duo-closed-landscape",
+            "duo-open-portrait", "duo-open-book-pane", "pad-mini",
+        ]
+        var moment = approach(.turnMoment, slices: 10, distance: 0)
+        moment.momentKind = .uTurn(.left)
+        let cells: [(String, TurnApproachState, ColorScheme)] = [
+            ("uturn-prepare-dark", approach(.prepare, slices: 0, distance: 300), .dark),
+            ("uturn-expanded-light", approach(.expanded, slices: 6, distance: 40), .light),
+            ("uturn-expanded-dark", approach(.expanded, slices: 6, distance: 40), .dark),
+            ("uturn-moment-light", moment, .light),
+        ]
+        for device in devices where names.contains(device.name) {
+            let placement = placement(for: device)
+            let room = budget(placement, device: device)
+            for (name, state, scheme) in cells {
+                let routeStore = await uTurnStore(state)
+                XCTAssertEqual(routeStore.upcomingManeuver?.kind, .uTurn(.left))
+                XCTAssertNil(routeStore.upcomingManeuver?.then)
+                let card = cardView(store: routeStore, width: placement.card.width, budget: room, scheme: scheme)
+                let fitted = fittedHeight(card, width: placement.card.width, height: device.size.height)
+                if state.isExpanded {
+                    XCTAssertLessThanOrEqual(fitted, room + 1, "\(device.name) \(name): card \(fitted) pt tall in a \(room) pt budget")
+                }
+                let root = composition(device: device, placement: placement, card: card, state: state, cardHeight: fitted, scheme: scheme)
+                withSnapshotTesting(record: .missing) {
+                    assertHosted(root, size: device.size, scheme: scheme, named: "\(device.name)-\(name)")
+                }
+            }
+        }
+    }
 
     func testApproachCardAcrossDevices() async {
         let cells: [(String, TurnApproachState, ColorScheme)] = [

@@ -106,6 +106,8 @@ enum ManeuverClassifier {
     static let keepIsTurnAbove: Double = 60
     static let slightCeiling: Double = 60
     static let normalCeiling: Double = 135
+    /// The road comes back on itself: a U-turn even when the sentence only says "turn".
+    static let uTurnFloor: Double = 150
 
     /// - Parameters:
     ///   - turnAngle: signed degrees, positive to the right, from the incoming to the outgoing road. Nil when unknown.
@@ -139,6 +141,9 @@ enum ManeuverClassifier {
             return .merge(anySide)
         }
         let textSharpness = sharpness(in: wordSet)
+        if let turnAngle, abs(turnAngle) >= uTurnFloor, textSharpness != .sharp, let angleSide {
+            return .uTurn(angleSide)
+        }
         // "Turn right and continue on…" is a turn; "devam" / "keep" alone is a fork arm.
         let saysKeep = isKeep(words: wordSet) && !hasVerb(wordSet)
 
@@ -277,7 +282,7 @@ enum ManeuverClassifier {
         if words.contains("slight") || words.contains("slightly") || words.contains("bear") || words.contains("hafif") || words.contains("hafifce") {
             return .slight
         }
-        if words.contains("sharp") || words.contains("keskin") || words.contains("sert") {
+        if words.contains("sharp") || words.contains("sharply") || words.contains("keskin") || words.contains("sert") {
             return .sharp
         }
         return nil
@@ -299,6 +304,61 @@ enum ManeuverClassifier {
             if suffix.isEmpty, text.contains("\(value).") { return value }
         }
         return nil
+    }
+}
+
+/// Apple splits a U-turn through a median gap into two short turns the same way: "Turn left", then
+/// "Bear left" 20 m on. They are folded into one U-turn at the first junction so every surface draws a U.
+enum ManeuverMerge {
+    /// The road between the two junctions. Longer is two separate corners, shown with "Then".
+    static let connectorCeiling: CLLocationDistance = 45
+    /// Each half must be a real turn, not a road that drifts.
+    static let halfFloor: Double = ManeuverClassifier.keepCeiling
+
+    /// The two signed angles add up to the bend from the road before the first junction onto the
+    /// road after the second. The connector's length moves onto the step after the pair, so every
+    /// later junction stays where it was along the route.
+    static func mergingUTurns(_ steps: [RouteStep]) -> [RouteStep] {
+        var result = steps
+        var index = 0
+        while index + 2 < result.count {
+            guard let side = uTurnSide(result[index], result[index + 1]) else {
+                index += 1
+                continue
+            }
+            let connector = result[index + 1]
+            result[index].instruction = ManeuverKind.uTurn(side).actionTitle
+            result[index].turnAngle = (result[index].turnAngle ?? 0) + (connector.turnAngle ?? 0)
+            result[index + 2].distanceMeters += max(0, connector.distanceMeters)
+            result.remove(at: index + 1)
+            index += 1
+        }
+        return result
+    }
+
+    static func uTurnSide(_ first: RouteStep, _ second: RouteStep) -> ManeuverSide? {
+        guard isSpoken(first), isSpoken(second),
+              second.distanceMeters <= connectorCeiling,
+              let a = first.turnAngle, let b = second.turnAngle,
+              abs(a) >= halfFloor, abs(b) >= halfFloor,
+              abs(a) < ManeuverClassifier.uTurnFloor,
+              (a > 0) == (b > 0),
+              abs(a + b) >= ManeuverClassifier.uTurnFloor,
+              isPlainTurn(first), isPlainTurn(second)
+        else { return nil }
+        return a > 0 ? .right : .left
+    }
+
+    private static func isSpoken(_ step: RouteStep) -> Bool {
+        !step.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Roundabouts, exits, merges and arrivals keep their own step.
+    private static func isPlainTurn(_ step: RouteStep) -> Bool {
+        switch ManeuverClassifier.kind(for: step.instruction, turnAngle: step.turnAngle) {
+        case .turn, .keep, .straight: return true
+        case .exit, .merge, .roundabout, .uTurn, .arrive: return false
+        }
     }
 }
 

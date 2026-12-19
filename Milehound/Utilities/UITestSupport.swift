@@ -93,6 +93,15 @@ enum UITestSupport {
         #endif
     }
 
+    /// The fake route opens with a median U-turn Apple-style: a left, then a left 20 m on.
+    static var plannedRouteStartsWithUTurn: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-UITesting.plannedRouteUTurn")
+        #else
+        false
+        #endif
+    }
+
     static let plannedRouteSeedPlaceID = UUID(uuidString: "aaaaaaaa-0000-4000-8000-0000000000d5")!
     static let plannedRouteSeedOrigin = CLLocationCoordinate2D(latitude: 41.0082, longitude: 28.9784)
 
@@ -115,6 +124,18 @@ enum UITestSupport {
         false
         #endif
     }
+
+    /// One travel journal with `journalLargeTripCount` routed trips, for the map and sheet load path.
+    static var seedsJournalLarge: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-UITesting.journalLargeSeed")
+        #else
+        false
+        #endif
+    }
+
+    static let journalLargeSeedID = UUID(uuidString: "aaaaaaaa-0000-4000-8000-0000000000e1")!
+    static let journalLargeTripCount = 150
 
     static var showsDrivingSafetyNotice: Bool {
         #if DEBUG
@@ -160,8 +181,14 @@ enum UITestSupport {
         let settings = AppSettings.shared
         settings.completeOnboarding()
         settings.skipCarSetup()
-        settings.appLockEnabled = false
+        settings.appLockEnabled = IntelligenceUITestSupport.turnsAppLockOn
+        if IntelligenceUITestSupport.forcesHingeFullyOpen {
+            MilehoundHingeMonitor.shared.setFullyOpen(true)
+        }
         settings.smartCategorySuggestionsEnabled = true
+        // Persisted; a test that switches it off must not leak into the next launch.
+        settings.intelligenceSuggestionsEnabled = true
+        settings.weeklyDigestNotificationEnabled = false
         settings.appearanceMode = .system
         settings.shellPalette = .default
         settings.textSize = .standard
@@ -218,11 +245,42 @@ enum UITestSupport {
         if seedsJournalCover {
             seedJournalCoverFixtures(in: context)
         }
+        if seedsJournalLarge {
+            seedJournalLargeFixtures(in: context)
+        }
         if seedsAchievementSpotlight {
             seedAchievementSpotlightFixtures(in: context)
         }
+        #if DEBUG
+        seedIntelligenceFixtures(in: context)
+        #endif
         try? context.save()
     }
+
+    #if DEBUG
+    @MainActor
+    private static func seedIntelligenceFixtures(in context: ModelContext) {
+        func exists(_ id: UUID) -> Bool {
+            var query = FetchDescriptor<VehicleProfile>(predicate: #Predicate { $0.id == id })
+            query.fetchLimit = 1
+            return (try? context.fetch(query).first) != nil
+        }
+        if IntelligenceUITestSupport.seedsFillUps, !exists(IntelligenceUITestSupport.fillUpSeedVehicleID) {
+            IntelligenceFixtures.insertFillUpScenario(in: context)
+        }
+        if IntelligenceUITestSupport.seedsExpenseQA, !exists(IntelligenceFixtures.expenseSeedVehicleID) {
+            IntelligenceFixtures.insertExpenseScenario(in: context)
+        }
+        if IntelligenceUITestSupport.seedsCommute {
+            let homeID = IntelligenceFixtures.commuteHomeID
+            var places = FetchDescriptor<SavedPlace>(predicate: #Predicate { $0.id == homeID })
+            places.fetchLimit = 1
+            if ((try? context.fetch(places)) ?? []).isEmpty {
+                IntelligenceFixtures.insertCommuteScenario(in: context)
+            }
+        }
+    }
+    #endif
 
     /// Deterministic badges: catalog backfill is marked done so the sample trip cannot add a newer unlock.
     @MainActor
@@ -289,6 +347,36 @@ enum UITestSupport {
                     kind: .other,
                     createdAt: oldest.addingTimeInterval(Double(offset) * 86_400)
                 )
+            )
+        }
+    }
+
+    @MainActor
+    static func seedJournalLargeFixtures(in context: ModelContext) {
+        let seedID = journalLargeSeedID
+        var existing = FetchDescriptor<TravelJournal>(predicate: #Predicate { $0.id == seedID })
+        existing.fetchLimit = 1
+        if let journal = try? context.fetch(existing).first {
+            // Warm the route cache again: a relaunch keeps the store but not the memory layer.
+            for trip in journal.trips {
+                TripRoutePathCache.shared.storeForTesting(
+                    TravelJournalFixtures.routePayload(for: trip),
+                    for: trip.id
+                )
+            }
+            return
+        }
+        let journal = TravelJournalFixtures.makeJournal(
+            id: seedID,
+            title: "Izmir Commutes",
+            note: "Every drive between home and the mall.",
+            tripCount: journalLargeTripCount,
+            in: context
+        )
+        for trip in journal.trips {
+            TripRoutePathCache.shared.storeForTesting(
+                TravelJournalFixtures.routePayload(for: trip),
+                for: trip.id
             )
         }
     }
@@ -512,5 +600,103 @@ enum UITestSupport {
         trip.categoryOriginRaw = TripCategoryOrigin.default.rawValue
         trip.pendingSuggestedCategoryID = BuiltInCategory.businessID.uuidString
         trip.pendingSuggestionReasonRaw = TripCategorySuggestionReason.place.rawValue
+    }
+}
+
+/// Deterministic travel journals for UI tests, snapshots, and performance tests.
+enum TravelJournalFixtures {
+    static let origin = CLLocationCoordinate2D(latitude: 38.395, longitude: 27.155)
+    static let pointsPerRoute = 120
+
+    static func tripID(journal: UUID, index: Int) -> UUID {
+        let prefix = String(journal.uuidString.prefix(8))
+        return UUID(uuidString: String(format: "%@-0000-4000-8000-%012X", prefix, index))!
+    }
+
+    /// Trips spread over days, newest first in the list. Coordinates and fingerprints are set,
+    /// so `routePayload(for:)` matches what the cache expects.
+    @MainActor
+    @discardableResult
+    static func makeJournal(
+        id: UUID,
+        title: String,
+        note: String?,
+        tripCount: Int,
+        anchor: Date = Date(timeIntervalSince1970: 1_781_000_000),
+        in context: ModelContext
+    ) -> TravelJournal {
+        var trips: [Trip] = []
+        var distance = 0.0
+        for index in 0..<tripCount {
+            let started = anchor.addingTimeInterval(-Double(index) * 43_200)
+            let route = coordinates(for: index)
+            let tripDistance = 3_400 + Double(index % 7) * 150
+            let trip = Trip(
+                id: tripID(journal: id, index: index),
+                startedAt: started,
+                endedAt: started.addingTimeInterval(720),
+                distanceMeters: tripDistance,
+                startPlaceName: index.isMultiple(of: 2) ? "Home" : "Mall",
+                endPlaceName: index.isMultiple(of: 2) ? "Mall" : "Home"
+            )
+            trip.startLatitude = route.first?.latitude
+            trip.startLongitude = route.first?.longitude
+            trip.endLatitude = route.last?.latitude
+            trip.endLongitude = route.last?.longitude
+            distance += tripDistance
+            trips.append(trip)
+        }
+        let journal = TravelJournal(
+            id: id,
+            title: title,
+            startedOn: trips.last?.startedAt ?? anchor,
+            endedOn: trips.first?.endedAt ?? anchor,
+            note: note,
+            tripCount: tripCount,
+            distanceMeters: distance
+        )
+        context.insert(journal)
+        for trip in trips {
+            trip.journal = journal
+            context.insert(trip)
+        }
+        journal.trips = trips
+        try? context.save()
+        return journal
+    }
+
+    /// A wavy route near Izmir. Each trip leans a little differently so the routes fan out.
+    static func coordinates(for index: Int) -> [CLLocationCoordinate2D] {
+        let lean = Double(index % 11) * 0.0009
+        return (0..<pointsPerRoute).map { step in
+            let t = Double(step) / Double(pointsPerRoute - 1)
+            return CLLocationCoordinate2D(
+                latitude: origin.latitude + t * 0.03 + sin(t * .pi * 3) * 0.002,
+                longitude: origin.longitude + lean + t * 0.01 + cos(t * .pi * 2 + Double(index)) * 0.0015
+            )
+        }
+    }
+
+    static func samples(for index: Int, startedAt: Date) -> [[RouteSample]] {
+        let route = coordinates(for: index)
+        let samples = route.enumerated().map { step, coordinate in
+            // Slow, medium, and fast stretches, so the selected route shows every speed band.
+            let phase = Double(step) / Double(max(route.count - 1, 1))
+            let speed = phase < 0.33 ? 8.0 : (phase < 0.66 ? 17.0 : 28.0)
+            return RouteSample(
+                coordinate: coordinate,
+                timestamp: startedAt.addingTimeInterval(Double(step) * 6),
+                speedMps: speed
+            )
+        }
+        return [samples]
+    }
+
+    static func routePayload(for trip: Trip) -> TripRoutePathPayload {
+        let index = Int(trip.id.uuidString.suffix(12), radix: 16) ?? 0
+        return TripRoutePathPayload.from(
+            samples: samples(for: index, startedAt: trip.startedAt),
+            fingerprint: TripRoutePathFingerprint.make(from: trip)
+        )
     }
 }

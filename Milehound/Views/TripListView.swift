@@ -94,6 +94,10 @@ struct TripListView: View {
     @State private var tripListViewport: CGSize = .zero
     @State private var travelsViewport: CGSize = .zero
     @State private var weekSummaryText = ""
+    @State private var weekDigest: WeeklyDigest?
+    /// Generated sentence for `weekDigest`; `nil` shows the rule text.
+    @State private var weekDigestSentence: String?
+    @State private var weekDigestTask: Task<Void, Never>?
     @State private var weekSummaryRefreshToken = 0
     @State private var isWeekSummaryRefreshing = false
     private var isSearchBusy: Bool {
@@ -138,7 +142,8 @@ struct TripListView: View {
             TripListPage.descriptor(filters: filters, limit: pageLimit)
         )) ?? []
 
-        let matching = fetched.filter { matchesInMemoryFilters($0, filters) }
+        let natural = TripNaturalSearch.parse(filters.searchText)
+        let matching = fetched.filter { matchesInMemoryFilters($0, filters, natural: natural) }
         let searching = !filters.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         hasMorePages = searching
             ? matching.count > pageLimit
@@ -167,6 +172,7 @@ struct TripListView: View {
             regroupLoadedTripsIfDayChanged()
             beginColdOpenIfNeeded(onlyIfRecentlyStarted: true)
             consumeTripDeepLink()
+            consumeTripSearchDeepLink()
             return
         }
         didInitialLoad = true
@@ -178,6 +184,15 @@ struct TripListView: View {
         notificationStore.reload()
         beginColdOpenIfNeeded(onlyIfRecentlyStarted: true)
         consumeTripDeepLink()
+        consumeTripSearchDeepLink()
+    }
+
+    /// Ask panel "Show Records" for a month: the Trips search reads the month like typed text.
+    private func consumeTripSearchDeepLink() {
+        guard let search = tabSelection.consumePendingTripSearch() else { return }
+        listMode = .trips
+        searchText = search
+        debouncedSearchText = search
     }
 
     /// Section titles move with the calendar day. Regroup the rows already in memory.
@@ -201,6 +216,8 @@ struct TripListView: View {
             endAddress: trip.endAddress,
             categoryRaw: trip.categoryRaw,
             note: trip.note,
+            label: trip.label,
+            labelOriginRaw: trip.labelOriginRaw,
             maxSpeedMps: trip.maxSpeedMps,
             estimatedFuelCost: trip.estimatedFuelCost,
             dynamicFuelCost: trip.dynamicFuelCost,
@@ -237,7 +254,11 @@ struct TripListView: View {
     /// are also re-checked so a renamed favorite stays consistent with the chip's current
     /// `SavedPlace.name`. Text search is always applied here: SwiftData rejects optional
     /// `searchIndex` unwraps in `#Predicate`, so the fetch is over-inclusive.
-    private func matchesInMemoryFilters(_ trip: Trip, _ filters: TripListPage.Filters) -> Bool {
+    private func matchesInMemoryFilters(
+        _ trip: Trip,
+        _ filters: TripListPage.Filters,
+        natural: TripNaturalSearch
+    ) -> Bool {
         if let section = filters.dateSection,
            !TripDateGrouping.matches(section, date: trip.startedAt) {
             return false
@@ -252,12 +273,16 @@ struct TripListView: View {
         if filters.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return true
         }
-        return TripListViewModel.matchesSearch(
-            trip,
-            searchText: filters.searchText,
-            places: places,
-            privacyRadius: settings.privacyRadiusMeters
-        )
+        let textMatches = { (text: String) in
+            TripListViewModel.matchesSearch(
+                trip,
+                searchText: text,
+                places: places,
+                privacyRadius: settings.privacyRadiusMeters
+            )
+        }
+        if textMatches(filters.searchText) { return true }
+        return natural.matches(startedAt: trip.startedAt) { textMatches(natural.remainder) }
     }
 
     private func loadNextPage() {
@@ -512,15 +537,41 @@ struct TripListView: View {
         hasAnyTrips = (try? modelContext.fetchCount(TripListPage.completedCountDescriptor())).map { $0 > 0 }
             ?? false
 
-        let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
-        let weekTrips = (try? modelContext.fetch(
-            TripListPage.completedInDescriptor(from: weekAgo)
+        let now = Date()
+        let calendar = Calendar.current
+        let weekAgo = calendar.date(byAdding: .day, value: -WeeklyDigestBuilder.windowDays, to: now) ?? now
+        let twoWeeksAgo = calendar.date(byAdding: .day, value: -WeeklyDigestBuilder.windowDays, to: weekAgo) ?? weekAgo
+        // One fetch feeds both the summary and the week-before comparison.
+        let recentTrips = (try? modelContext.fetch(
+            TripListPage.completedInDescriptor(from: twoWeeksAgo)
         )) ?? []
+        let weekTrips = recentTrips.filter { $0.startedAt >= weekAgo }
         let stats = StatsViewModel.stats(for: weekTrips, includeNightRatio: false)
         weekSummaryText = L10n.weekSummary(
             distance: stats.totalDistanceText,
             duration: stats.totalDurationText
         )
+        refreshWeekDigest(
+            WeeklyDigestBuilder.digest(trips: recentTrips, start: weekAgo, end: .distantFuture, previousStart: twoWeeksAgo)
+        )
+    }
+
+    /// The cached sentence is read in the same pass as the numbers, so the line never flashes.
+    private func refreshWeekDigest(_ digest: WeeklyDigest) {
+        weekDigest = digest
+        weekDigestSentence = WeeklyDigestNarrative.cachedSentence(for: digest, slot: .row)
+        guard weekDigestSentence == nil, digest.hasTrips, WeeklyDigestNarrative.isEnabled else { return }
+        weekDigestTask?.cancel()
+        weekDigestTask = Task { @MainActor in
+            _ = await WeeklyDigestNarrative.prepare(for: digest, slot: .row)
+            guard !Task.isCancelled, let current = weekDigest else { return }
+            weekDigestSentence = WeeklyDigestNarrative.cachedSentence(for: current, slot: .row)
+        }
+    }
+
+    private var weekDigestLine: String? {
+        guard let weekDigest, weekDigest.hasTrips, WeeklyDigestNarrative.isEnabled else { return nil }
+        return weekDigestSentence ?? WeeklyDigestBuilder.template(weekDigest)
     }
 
     @MainActor
@@ -847,6 +898,9 @@ struct TripListView: View {
         content
             .onChange(of: tabSelection.pendingTripID) { _, _ in
                 consumeTripDeepLink()
+            }
+            .onChange(of: tabSelection.pendingTripSearch) { _, _ in
+                consumeTripSearchDeepLink()
             }
             .onChange(of: tabSelection.tripsPath.count) { _, count in
                 DevLog.shared.log(.tripDetail, "tripsPath count=\(count)")
@@ -1451,7 +1505,8 @@ struct TripListView: View {
                         places: places,
                         weekSummaryText: weekSummary,
                         weekSummaryRefreshToken: weekSummaryRefreshToken,
-                        isWeekSummaryRefreshing: isWeekSummaryRefreshing
+                        isWeekSummaryRefreshing: isWeekSummaryRefreshing,
+                        weekDigestLine: weekDigestLine
                     )
                     .background {
                         // Only the stop-credits slide needs this, and a `.global` frame
@@ -2694,6 +2749,8 @@ private struct TripListRowStamp: Equatable {
     let endAddress: String?
     let categoryRaw: String
     let note: String?
+    let label: String?
+    let labelOriginRaw: String?
     let maxSpeedMps: Double?
     let estimatedFuelCost: Double?
     let dynamicFuelCost: Double?

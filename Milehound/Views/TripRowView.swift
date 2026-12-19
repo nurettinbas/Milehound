@@ -32,6 +32,12 @@ struct TripRowView: View {
         TripListViewModel.routeSummary(for: trip, places: places, privacyRadius: privacyRadius)
     }
 
+    /// Purpose title from stored fields only (no route points). Saved places are few, so the
+    /// Home/Work copy is cheap per row.
+    private var title: String {
+        TripTitleBuilder.displayTitle(for: trip, anchors: CommuteAnchors(places: places))
+    }
+
     private var currentAppearance: MapSnapshotAppearance {
         MapSnapshotAppearance(colorScheme)
     }
@@ -57,14 +63,26 @@ struct TripRowView: View {
 
     var body: some View {
         let fuelCurrencyCode = settings.fuelCurrency.rawValue
+        let route = routeSummary
+        let title = title
         HStack(alignment: .center, spacing: 12) {
             thumbnailView
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(routeSummary)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(GlassText.primary(for: colorScheme, palette: shellPalette))
-                    .lineLimit(2)
+                // Always one title line and one route line, so a title written later by the
+                // model never changes the row height.
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(GlassText.primary(for: colorScheme, palette: shellPalette))
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                    Text(route)
+                        .font(.system(size: 10))
+                        .foregroundStyle(rowMetaColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
 
                 HStack(spacing: 5) {
                     HStack(spacing: 3) {
@@ -79,12 +97,11 @@ struct TripRowView: View {
                         .font(.system(size: 9))
                         .foregroundStyle(GlassText.tertiary(for: colorScheme, palette: shellPalette))
 
-                    HStack(spacing: 3) {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 7, weight: .semibold))
-                        Text(TripListViewModel.dateText(for: trip))
-                            .font(.system(size: 9))
-                            .lineLimit(1)
+                    // Narrow rows (iPad Slide Over, a one-third split) drop the date before
+                    // they cut the end time; the day header above the row already says it.
+                    ViewThatFits(in: .horizontal) {
+                        dateLabel(TripListViewModel.dateText(for: trip))
+                        dateLabel(TripListViewModel.timeRangeText(for: trip))
                     }
 
                     if trip.categoryID == BuiltInCategory.businessID.uuidString {
@@ -146,7 +163,7 @@ struct TripRowView: View {
         .scaleEffect(emphasizeLanding && !reduceMotion ? 1.02 : 1)
         .animation(MilehoundMotion.recordingMorph, value: emphasizeLanding)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilitySummary)
+        .accessibilityLabel(accessibilitySummary(title: title, route: route))
         .optionalAccessibilityIdentifier(rowAccessibilityIdentifier)
         .task(id: thumbnailTaskID) {
             let appearance = currentAppearance
@@ -192,8 +209,8 @@ struct TripRowView: View {
         return nil
     }
 
-    private var accessibilitySummary: String {
-        var parts = [routeSummary, TripListViewModel.durationText(for: trip)]
+    private func accessibilitySummary(title: String, route: String) -> String {
+        var parts = [title, route, TripListViewModel.durationText(for: trip)]
         parts.append(TripListViewModel.dateText(for: trip))
         parts.append(TripListViewModel.distanceText(for: trip))
         if let vehicle {
@@ -273,6 +290,16 @@ struct TripRowView: View {
 
     private var rowMetaColor: Color {
         GlassText.secondary(for: colorScheme, palette: shellPalette)
+    }
+
+    private func dateLabel(_ text: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "calendar")
+                .font(.system(size: 7, weight: .semibold))
+            Text(text)
+                .font(.system(size: 9))
+                .lineLimit(1)
+        }
     }
 
     private func metricChip(icon: String, text: String) -> some View {

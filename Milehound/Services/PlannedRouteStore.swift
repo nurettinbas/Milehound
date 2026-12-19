@@ -75,10 +75,10 @@ struct MapKitDrivingRouteProvider: DrivingRouteProviding {
     }
 
     /// Each step with the junction its instruction describes (the end of its line) and the real bend
-    /// there, from this step's road onto the next one's.
+    /// there, from this step's road onto the next one's. A median U-turn Apple splits in two is one step.
     static func steps(_ mapSteps: [MKRoute.Step]) -> [RouteStep] {
         let lines = mapSteps.map { coordinates(of: $0.polyline) }
-        return mapSteps.indices.map { index in
+        let steps = mapSteps.indices.map { index in
             let line = lines[index]
             let next = index + 1 < lines.count ? lines[index + 1] : []
             return RouteStep(
@@ -88,6 +88,7 @@ struct MapKitDrivingRouteProvider: DrivingRouteProviding {
                 turnAngle: line.isEmpty || next.isEmpty ? nil : ManeuverGeometry.turnAngle(incoming: line, outgoing: next)
             )
         }
+        return ManeuverMerge.mergingUTurns(steps)
     }
 
     private static func coordinates(of polyline: MKPolyline) -> [CLLocationCoordinate2D] {
@@ -104,11 +105,48 @@ struct UITestDrivingRouteProvider: DrivingRouteProviding {
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D
     ) async throws -> DrivingRoute {
+        if UITestSupport.plannedRouteStartsWithUTurn {
+            return Self.uTurnRoute(from: origin, to: destination)
+        }
         let distance = PlannedRouteProgress.meters(origin, destination)
         return DrivingRoute(
             coordinates: [origin, destination],
             distanceMeters: distance,
             expectedTravelTime: distance / (50 / 3.6)
+        )
+    }
+
+    /// North 200 m, left across a 20 m median gap, left again, then on to the destination.
+    private static func uTurnRoute(from origin: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D) -> DrivingRoute {
+        func offset(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(
+                latitude: origin.latitude + north / 111_320,
+                longitude: origin.longitude + east / (111_320 * cos(origin.latitude * .pi / 180))
+            )
+        }
+        let lines = [
+            [origin, offset(0, 100), offset(0, 200)],
+            [offset(0, 200), offset(-20, 200)],
+            [offset(-20, 200), offset(-20, 100), offset(-20, 0), destination],
+        ]
+        let instructions = ["Turn left", "Bear left", "Arrive at the destination"]
+        var steps = [RouteStep(instruction: "", distanceMeters: 0, at: origin)]
+        for (index, line) in lines.enumerated() {
+            let next = index + 1 < lines.count ? lines[index + 1] : []
+            steps.append(RouteStep(
+                instruction: instructions[index],
+                distanceMeters: PlannedRouteProgress.cumulativeDistances(line).last ?? 0,
+                at: line.last,
+                turnAngle: next.isEmpty ? nil : ManeuverGeometry.turnAngle(incoming: line, outgoing: next)
+            ))
+        }
+        let coordinates = lines.enumerated().flatMap { $0.offset == 0 ? $0.element : Array($0.element.dropFirst()) }
+        let distance = PlannedRouteProgress.cumulativeDistances(coordinates).last ?? 0
+        return DrivingRoute(
+            coordinates: coordinates,
+            distanceMeters: distance,
+            expectedTravelTime: distance / (50 / 3.6),
+            steps: ManeuverMerge.mergingUTurns(steps)
         )
     }
 }

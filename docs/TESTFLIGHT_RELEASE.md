@@ -103,6 +103,18 @@ Optional smoke:
 - [ ] **Widgets** — goal ring, last trip, cost summary; Last Trip route preview toggle under Settings → Privacy
 - [ ] **Schema upgrade** — existing journal + smart-category data survive; locality/caches backfill without store reset
 
+## Fuel fill-ups and Apple Intelligence (V26)
+
+- [ ] **Schema upgrade** — an existing V25 store opens with every trip, expense, and receipt; old fuel expenses show no litres and no Full tank until edited. No store reset
+- [ ] **Fill-ups** — fuel expense with litres and Full tank; receipt QR / text and pump-display photo fill litres only after you pick a value. Vehicle tank size → level, range, basis line; three full fills → deviation line; low-fuel reminder once per full fill, never while recording
+- [ ] **Odometer photo** — dashboard reading candidates; speed, clock, trip, and temperature are skipped
+- [ ] **Apple Intelligence device** (iPhone 15 Pro or later, Apple Intelligence on) — Settings switch; Ask on the Stats filter card and in vehicle expenses (bottom panel on phone and closed cover, trailing pane on the open book and wide landscape iPhone, floating panel on iPad); category / note chips apply only on tap; Stats why line and recap line show the attribution; nothing appears while recording or behind App Lock
+- [ ] **Non-Apple-Intelligence device** — no Ask entry, no chips, recap and Stats keep fixed text; Settings explains why; Siri and Shortcuts questions still answer
+- [ ] **Siri / Shortcuts** — "How much did I spend this month in Milehound", fuel share, next service, fuel range, last trip; answers match Stats; locked device asks to unlock; App Lock on returns the locked sentence
+- [ ] **Spotlight** — vehicles, places, recent trips; App Lock on removes trips and places
+- [ ] **Visual Intelligence** (iOS 26) — camera on a saved vehicle offers it; unrelated scene offers nothing
+- [ ] **Writing Tools / Genmoji** — available in trip and expense notes; off in amount, litre, odometer, and plate fields
+
 ## Auto-record with Shortcuts
 
 - Auto start/stop is set up via **Shortcuts** (wizard under the Pairing tab): named Shortcut with **Vehicle**, then Personal Automation → **Run Shortcut**.
@@ -124,7 +136,7 @@ Optional smoke:
 - [ ] **Privacy** — label is Data Not Collected, matching both `PrivacyInfo.xcprivacy` files (app and widget, UserDefaults reasons `CA92.1` and `1C8F.1`)
 - [ ] **Export compliance** — `ITSAppUsesNonExemptEncryption` is `false` in `Milehound/Info.plist`, so the upload question should not repeat
 - [ ] **EU DSA** — selling In-App Purchases makes you a trader on EU storefronts; enter the trader contact details, or leave EU storefronts off
-- [ ] **Review notes** — Shortcuts automation, background location (attach a short video), Live Activity and CarPlay tile, the Settings → About → Support the developer row (tips unlock nothing), the one-time driving safety alert, and Acknowledgements
+- [ ] **Review notes** — Shortcuts automation, background location (attach a short video), Live Activity and CarPlay tile, the Settings → About → Support the developer row (tips unlock nothing), the one-time driving safety alert, and Acknowledgements. Apple Intelligence: optional, on-device Foundation Models only, gated on availability and a Settings switch; it never runs while recording (no interaction while driving), never invents numbers (every number is checked against app data), and never changes data without a tap. Siri / Shortcuts data intents require authentication and return nothing behind App Lock. Devices without Apple Intelligence get the same app with fixed text
 - [ ] **KVKK / GDPR** — `docs/PRIVACY.md` and `docs/PRIVACY_TR.md` list rights, legal basis, transfer, and complaint routes; confirm VERBİS exemption (individual developer, under the employee and balance-sheet thresholds, no special-category data)
 - [ ] **Encryption / permissions** — purpose strings name the trip or photo use and say location stays on the iPhone
 

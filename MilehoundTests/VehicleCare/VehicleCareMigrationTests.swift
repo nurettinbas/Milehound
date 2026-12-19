@@ -52,7 +52,7 @@ final class VehicleCareMigrationTests: XCTestCase {
         try context.save()
 
         XCTAssertEqual(try context.fetch(FetchDescriptor<VehicleSchedule>()).count, 1)
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 25)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 27)
     }
 
     func testTripDataSurvivesAlongsideCareModels() throws {
@@ -86,7 +86,7 @@ final class VehicleCareMigrationTests: XCTestCase {
         context.insert(VehicleFuelCalibration(vehicleID: vehicleID))
         try context.save()
         XCTAssertEqual(try context.fetch(FetchDescriptor<VehicleFuelCalibration>()).count, 1)
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 25)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 27)
     }
 
     func testSuccessorRecomputeUsesPreviousTripSoak() throws {
@@ -259,7 +259,7 @@ final class VehicleCareMigrationTests: XCTestCase {
             try context.save()
         }
 
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 25)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 27)
         let reopened = try ModelContainer(for: schema, configurations: ModelConfiguration(url: storeURL))
         let rows = try reopened.mainContext.fetch(
             FetchDescriptor<VehicleExpense>(sortBy: [SortDescriptor(\.amount)])
@@ -322,5 +322,62 @@ final class VehicleCareMigrationTests: XCTestCase {
         XCTAssertEqual(vehicle.currentOdometerKm, 42_000)
         VehicleOdometerService.backfillAnchorsIfNeeded(in: context, now: Date())
         XCTAssertEqual(vehicle.odometerAnchorAt, anchorMoment.addingTimeInterval(86_400))
+    }
+
+    func testV25DiskStoreOpensUnderV26WithNilFuelFields() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FuelV26-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("Milehound.store")
+        let receiptMoment = Date(timeIntervalSince1970: 1_790_000_000)
+
+        do {
+            let container = try ModelContainer(
+                for: Schema(versionedSchema: MilehoundSchemaV25.self),
+                configurations: ModelConfiguration(url: storeURL)
+            )
+            let context = container.mainContext
+            let vehicle = VehicleProfile(name: "Pre-Tank Car", consumption: 6.4, currentOdometerKm: 81_000)
+            context.insert(vehicle)
+            context.insert(VehicleExpense(category: .fuel, amount: 1_650, occurredAt: receiptMoment, vehicle: vehicle))
+            context.insert(VehicleExpense(category: .service, amount: 4_200, occurredAt: receiptMoment, vehicle: vehicle))
+            context.insert(Trip(
+                startedAt: receiptMoment,
+                endedAt: receiptMoment.addingTimeInterval(900),
+                distanceMeters: 21_000,
+                vehicleID: vehicle.id,
+                vehicle: vehicle
+            ))
+            try context.save()
+        }
+
+        let reopened = try ModelContainer(
+            for: Schema(versionedSchema: MilehoundSchemaV26.self),
+            configurations: ModelConfiguration(url: storeURL)
+        )
+        let context = reopened.mainContext
+        let vehicle = try XCTUnwrap(context.fetch(FetchDescriptor<VehicleProfile>()).first)
+        XCTAssertEqual(vehicle.name, "Pre-Tank Car")
+        XCTAssertEqual(vehicle.consumption, 6.4)
+        XCTAssertNil(vehicle.fuelTankCapacityLitres)
+        let expenses = try context.fetch(FetchDescriptor<VehicleExpense>(sortBy: [SortDescriptor(\.amount)]))
+        XCTAssertEqual(expenses.map(\.amount), [1_650, 4_200])
+        XCTAssertEqual(expenses.map(\.occurredAt), [receiptMoment, receiptMoment])
+        XCTAssertTrue(expenses.allSatisfy { $0.fuelVolume == nil && $0.isFullTank == nil })
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).first?.distanceMeters, 21_000)
+
+        expenses[0].fuelVolume = 38.5
+        expenses[0].isFullTank = true
+        vehicle.fuelTankCapacityLitres = 50
+        try context.save()
+        let again = try ModelContainer(
+            for: Schema(versionedSchema: MilehoundSchemaV26.self),
+            configurations: ModelConfiguration(url: storeURL)
+        )
+        let fuel = try XCTUnwrap(again.mainContext.fetch(FetchDescriptor<VehicleExpense>(sortBy: [SortDescriptor(\.amount)])).first)
+        XCTAssertEqual(fuel.fuelVolume, 38.5)
+        XCTAssertEqual(fuel.isFullTank, true)
+        XCTAssertEqual(try again.mainContext.fetch(FetchDescriptor<VehicleProfile>()).first?.fuelTankCapacityLitres, 50)
     }
 }

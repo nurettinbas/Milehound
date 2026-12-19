@@ -109,6 +109,13 @@ struct DisplayReadingSheet: View {
                         selection: $selectedOdometer,
                         identifier: "display_reading.odometer"
                     )
+                    if selectedOdometer?.isMiles == true {
+                        Text(L10n.string("display_reading.odometer.miles_converted"))
+                            .font(.footnote)
+                            .glassSecondaryInk()
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("display_reading.odometer.miles")
+                    }
                 case .pumpDisplay:
                     if !pump.litres.isEmpty {
                         choiceBlock(
@@ -241,12 +248,15 @@ struct DisplayReadingSheet: View {
 
     private func run() async {
         do {
-            let lines = try await ReceiptTextRecognizer.recognize(image)
+            let lines = try await ReceiptTextRecognizer.recognizeDisplay(image)
             guard !Task.isCancelled else { return }
             let found: Bool
             switch kind {
             case .odometer:
-                odometer = DisplayReadingParser.odometerCandidates(lines)
+                odometer = DisplayReadingParser.odometerCandidates(
+                    lines,
+                    imageAspect: image.size.height > 0 ? image.size.width / image.size.height : 1
+                )
                 selectedOdometer = odometer.first
                 found = !odometer.isEmpty
             case .pumpDisplay:
@@ -278,13 +288,19 @@ private struct DisplayReadingFlowModifier: ViewModifier {
     @Binding var isPresented: Bool
     let onUse: (DisplayReadingResult) -> Void
 
+    /// Photo picked in the source sheet, waiting for that sheet to close.
     @State private var pickedImage: UIImage?
-    @State private var showsReader = false
+    /// The reader sheet is driven by the photo itself. A `Bool` sheet that read `pickedImage`
+    /// inside its content opened empty the first time: the content captured a stale `nil`.
+    @State private var readerPhoto: DisplayReadingPhoto?
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $isPresented, onDismiss: {
-                if pickedImage != nil { showsReader = true }
+                if let pickedImage {
+                    readerPhoto = DisplayReadingPhoto(image: pickedImage)
+                    self.pickedImage = nil
+                }
             }) {
                 VehiclePhotoFlowSheet(
                     copy: kind == .odometer ? .odometer : .pumpDisplay,
@@ -295,20 +311,23 @@ private struct DisplayReadingFlowModifier: ViewModifier {
                     onCancel: { isPresented = false }
                 )
             }
-            .sheet(isPresented: $showsReader, onDismiss: { pickedImage = nil }) {
-                if let pickedImage {
-                    DisplayReadingSheet(
-                        kind: kind,
-                        image: pickedImage,
-                        onUse: { result in
-                            onUse(result)
-                            showsReader = false
-                        },
-                        onDismiss: { showsReader = false }
-                    )
-                }
+            .sheet(item: $readerPhoto) { photo in
+                DisplayReadingSheet(
+                    kind: kind,
+                    image: photo.image,
+                    onUse: { result in
+                        onUse(result)
+                        readerPhoto = nil
+                    },
+                    onDismiss: { readerPhoto = nil }
+                )
             }
     }
+}
+
+private struct DisplayReadingPhoto: Identifiable {
+    let id = UUID()
+    let image: UIImage
 }
 
 extension View {

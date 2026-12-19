@@ -102,6 +102,19 @@ The trip-edit L/100 field is unchanged on screen. Changing it and saving marks *
 
 `VehicleFuelCalibration` stores a robust bias (Huber / MAD outliers, WAPE, bounded 0.75–1.30). After 5 accepted samples the bias is applied; after 20 diverse samples, speed / idle / transient / cold weights may move inside 0.5–1.5. Logged pump expenses are not training labels.
 
+## Fill-ups, tank level, and range (V26)
+
+A fuel expense can carry `fuelVolume` (litres or kWh) and `isFullTank`; the vehicle can carry `fuelTankCapacityLitres`. These are **pump facts**, kept apart from the GPS estimate.
+
+- **Measured intervals** (`FillUpIntervalCalibrator`): between two full fills, litres = every fill after the first full one up to and including the next full one; km = trips started inside that window. Intervals under 50 km or outside 1.5–40 L/100 are dropped. An interval gets an estimate only when trips with an estimate cover at least 80% of its km.
+- **Deviation line**: over the last five usable intervals (ratio 0.5–2.0), `measured ÷ estimated − 1`. Needs two intervals (three full fills). Shown on the vehicle fuel card; ±2% reads as on target.
+- **Bias**: usable intervals join the trip samples in `combinedBiasLog`, weighted by km/100 (1–5).
+- **Tank level** (`FuelTankLevelEstimator`): start at capacity on the last full fill, add later partial fills (clamped to capacity), subtract each later trip's estimate (or km × L/100 when it has none). L/100 is the last measured interval when one exists (**measured**), else the vehicle setting (**setting**). Range = litres ÷ L/100 × 100. Below 15% is low.
+- Without a tank size the card shows litres used since the last full fill.
+- Litres can come from a pump QR, the receipt text (`45,23 LT`), or a pump-display photo (`DisplayReadingParser`), always confirmed by the user.
+
 ## Schema / user data
+
+Schema **V26** adds optional `VehicleExpense.fuelVolume`, `VehicleExpense.isFullTank`, and `VehicleProfile.fuelTankCapacityLitres`. Existing rows open with `nil`; nothing is renamed or backfilled, and the store is not reset.
 
 Schema **V22** adds optional Trip measurement + estimate fields, rollup volume / `fuelUnitKey`, and `VehicleFuelCalibration`. Existing trips, GPS traces, and Avg fuel stay. Opening an existing store is a lightweight add of optional columns and a new table — the production path does **not** reset `Milehound.store`.

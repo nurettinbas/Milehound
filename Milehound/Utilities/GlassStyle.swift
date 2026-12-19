@@ -2216,6 +2216,16 @@ final class GlassMorphPanelPresenter {
         }
     }
 
+    /// Lock or a posture change. No animation; both callbacks still fire.
+    func dismissImmediately() {
+        guard let current = presentation else { return }
+        finish(current.id)
+        current.onWillDismiss()
+        current.onDismissed()
+    }
+
+    var presentedAccessibilityID: String? { presentation?.accessibilityID }
+
     fileprivate func finish(_ id: UUID) {
         guard presentation?.id == id else { return }
         var transaction = Transaction()
@@ -2270,6 +2280,7 @@ struct GlassMorphPanel<Content: View>: View {
     @State private var isShown = false
     @State private var isClosing = false
     @State private var dragY: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -2319,11 +2330,14 @@ struct GlassMorphPanel<Content: View>: View {
                 .opacity(0.55)
                 .padding(.top, 8)
                 .accessibilityHidden(true)
-            ViewThatFits(in: .vertical) {
+            // One scroll view that hugs its content. Swapping a fitted copy for a scrolling copy
+            // (ViewThatFits) rebuilt the content when the keyboard rose and dropped text-field focus.
+            ScrollView {
                 content
-                ScrollView { content }
-                    .scrollBounceBehavior(.basedOnSize)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: contentHeight > 0 ? contentHeight : nil)
             .padding(.bottom, bottomClearance)
             .blur(radius: isShown ? 0 : (reduceMotion ? 0 : GlassTokens.morphPanelBlur))
         }

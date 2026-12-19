@@ -11,7 +11,7 @@ import SwiftData
 final class EntitySpotlightIndexer {
     static let shared = EntitySpotlightIndexer()
 
-    static let indexName = "milehound.entities"
+    nonisolated static let indexName = "milehound.entities"
     static let tripMonths = 24
     static let tripLimit = 2_000
 
@@ -42,15 +42,26 @@ final class EntitySpotlightIndexer {
 
     @available(iOS 18.0, *)
     private func reindex(fingerprint: Data, container: ModelContainer) async {
-        let index = CSSearchableIndex(name: Self.indexName)
-        if let last = await Self.lastClientState(of: index), last == fingerprint { return }
+        if let last = await Self.lastClientState(), last == fingerprint { return }
         let context = container.mainContext
         let vehicles = ((try? context.fetch(FetchDescriptor<VehicleProfile>())) ?? []).map(MilehoundEntityMapping.vehicle)
         let includePrivate = AppDataAccessPolicy.mayIndexPrivateEntities
         let places = includePrivate ? PlaceEntityQuery.fetchAll(in: context) : []
         let trips = includePrivate ? Self.recentTrips(in: context) : []
         guard !Task.isCancelled else { return }
+        await Self.writeIndex(vehicles: vehicles, places: places, trips: trips, fingerprint: fingerprint)
+    }
 
+    /// Runs off the main actor and owns its `CSSearchableIndex`, so the non-Sendable index
+    /// never crosses an isolation boundary.
+    @available(iOS 18.0, *)
+    private nonisolated static func writeIndex(
+        vehicles: [VehicleEntity],
+        places: [PlaceEntity],
+        trips: [TripEntity],
+        fingerprint: Data
+    ) async {
+        let index = CSSearchableIndex(name: indexName)
         try? await index.deleteAppEntities(ofType: TripEntity.self)
         try? await index.deleteAppEntities(ofType: PlaceEntity.self)
         try? await index.deleteAppEntities(ofType: VehicleEntity.self)
@@ -68,7 +79,7 @@ final class EntitySpotlightIndexer {
             sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
         )
         descriptor.fetchLimit = tripLimit
-        return ((try? context.fetch(descriptor)) ?? []).map(MilehoundEntityMapping.trip)
+        return MilehoundEntityMapping.trips((try? context.fetch(descriptor)) ?? [], in: context)
     }
 
     /// Changes when trips are added, removed, renamed, or when vehicles, places, lock, or language change.
@@ -87,13 +98,16 @@ final class EntitySpotlightIndexer {
             IntelligenceFacts.currentLanguageCode,
         ]
         parts += vehicles.map { "v\($0.id.uuidString)\($0.name)" }.sorted()
-        parts += places.map { "p\($0.id.uuidString)\($0.name)\($0.isPrivacyZone)" }.sorted()
+        parts += places.map { "p\($0.id.uuidString)\($0.name)\($0.isPrivacyZone)\($0.kind.rawValue)" }.sorted()
+        // Titles on older trips (user edits, model titles) change without touching the newest trip.
+        parts.append("t\(TripTitleBuilder.revision)")
         hasher.update(data: Data(parts.joined(separator: "\u{1F}").utf8))
         return Data(hasher.finalize())
     }
 
-    private static func lastClientState(of index: CSSearchableIndex) async -> Data? {
-        await withCheckedContinuation { continuation in
+    private nonisolated static func lastClientState() async -> Data? {
+        let index = CSSearchableIndex(name: indexName)
+        return await withCheckedContinuation { continuation in
             index.fetchLastClientState { data, _ in
                 continuation.resume(returning: data)
             }

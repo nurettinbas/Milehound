@@ -53,6 +53,7 @@ struct ContentView: View {
         .appTextSizeScope()
         .onGlassShell()
         .glassMorphPanelHost()
+        .assistantPanelHost()
         .recapCardExpandHost()
         .toastHost(clearsTabBar: true)
         .deleteConfirmHost()
@@ -96,6 +97,7 @@ struct ContentView: View {
             resolveLaunchIntro()
         }
         .onChange(of: tripRecordingService.state.isActiveSession) { _, active in
+            if active { AssistantPanelPresenter.shared.dismiss() }
             guard active, launchIntroPlays else { return }
             finishLaunchIntro(playedMotion: false)
         }
@@ -110,6 +112,7 @@ struct ContentView: View {
         .onChange(of: appLockService.isUnlocked) { _, unlocked in
             if !unlocked {
                 RecapCardExpandPresenter.shared.dismissImmediately()
+                AssistantPanelPresenter.shared.dismiss()
             }
         }
         .onChange(of: settings.appearanceMode) { _, _ in syncWindowFill() }

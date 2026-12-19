@@ -6,6 +6,10 @@ struct GoalRingWidgetEntry: TimelineEntry {
     let payload: PremiumWidgetPayload
     let recording: RecordingControlBridge.RecordingWidgetSnapshot
 
+    var relevance: TimelineEntryRelevance? {
+        TimelineEntryRelevance(score: payload.goalRelevanceScore(isRecording: recording.showsRecordingControls, now: date))
+    }
+
     static func current(at date: Date = Date()) -> GoalRingWidgetEntry {
         GoalRingWidgetEntry(
             date: date,

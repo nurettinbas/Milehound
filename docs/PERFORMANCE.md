@@ -276,6 +276,16 @@ UTC offset is resolved once per trip instead of calling `Calendar.component(.hou
   **hide** expense MoM and the vehicle $/km list — expenses have no those dimensions, so mixing them
   with scoped trip stats would be wrong. Vehicle filter still scopes the cost snapshot.
 
+## Apple Intelligence and questions
+
+- **One answer path, off the main actor.** `MilehoundQueryEngine` is an actor; store reads run in `MilehoundQueryWorker` (`@ModelActor`) and the expense numbers come from the existing `VehicleCostSnapshotLoader` / `MonthCostForecastLoader`, not a second aggregation. A fresh `storeVersion` per question keeps answers current without a stale cache.
+- **Keyword parser first.** The Ask panel and Siri try `MilehoundQueryKeywordParser` (string folding, no allocation-heavy regex) before the model; the model is asked only when the rules find nothing. `TripNaturalSearch.parse` runs once per search change, not per row.
+- **Model calls are bounded.** `IntelligenceService` checks `IntelligenceGate.canGenerate` first (foreground, unlocked, not recording, switch on), caches guarded text per fact fingerprint (64 entries), and cancels after 8 s. Category fallback asks for at most five trips per pass, three seconds after launch, and each trip once.
+- **Generated text never re-renders a page.** The recap line is prepared while the hub is on screen and read once when the story opens; the Stats why line loads after the snapshot with `.task(id:)` at utility priority.
+- **Fuel card.** `FillUpIntervalCalibrator.records` fetches fuel expenses with litres and the trips after the first fill only; the level and deviation are pure functions over those arrays.
+- **Visual Intelligence.** Vehicle photo feature prints are computed once per photo file name and held in memory.
+- Profile on device with Instruments (Time Profiler + SwiftUI) after merge: Ask panel open/close on phone, open book, and iPad; vehicle screen with a fuel card; Stats with the why line.
+
 ## Recap tab
 
 - Mounts only while selected. Does **not** run `StatsSnapshotLoader`.

@@ -74,6 +74,14 @@ struct TripListViewModel {
         DateFormatters.formatTripDateRange(startedAt: trip.startedAt, endedAt: trip.endedAt)
     }
 
+    /// Times only, for a row too narrow for `dateText`. The list's day header carries the date.
+    static func timeRangeText(for trip: Trip) -> String {
+        let formatter = DateFormatters.tripTime
+        let start = formatter.string(from: trip.startedAt)
+        guard let endedAt = trip.endedAt else { return start }
+        return "\(start) – \(formatter.string(from: endedAt))"
+    }
+
     static func fuelText(for trip: Trip) -> String? {
         let cost = StatsViewModel.fuelCost(for: trip)
         guard cost > 0 else { return nil }
@@ -116,6 +124,7 @@ struct TripListViewModel {
         privacyRadius: Double = 500
     ) -> String {
         var parts: [String] = [
+            TripTitleBuilder.displayTitle(for: trip, anchors: CommuteAnchors(places: places)),
             routeSummary(for: trip, places: places, privacyRadius: privacyRadius)
         ]
         if let note = trip.note, !note.isEmpty { parts.append(note) }

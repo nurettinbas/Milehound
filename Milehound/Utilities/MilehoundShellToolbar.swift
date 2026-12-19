@@ -114,6 +114,7 @@ struct MilehoundShellToolbar: ViewModifier {
 
     private func startRecording() {
         tabSelection.openTrips()
+        IntentDonations.tripStartRequested(vehicleID: recordingService.activeRecordingVehicleID(from: vehicles))
         if recordingService.startManualRecording() {
             tabSelection.focusRecordingCard()
         }

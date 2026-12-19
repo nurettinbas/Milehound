@@ -38,6 +38,22 @@ public struct PremiumWidgetPayload: Equatable, Sendable {
         return min(1, monthDistanceMeters / monthlyGoalMeters)
     }
 
+    /// Smart Stack score for the goal ring: rises in the last week of the month while the goal is open.
+    public func goalRelevanceScore(isRecording: Bool, now: Date = Date(), calendar: Calendar = .current) -> Float {
+        if isRecording { return 1 }
+        guard goalProgress < 1,
+              let days = calendar.range(of: .day, in: .month, for: now)?.count
+        else { return 0.1 }
+        let daysLeft = days - calendar.component(.day, from: now)
+        return daysLeft < 7 ? 0.6 : 0.2
+    }
+
+    /// Smart Stack score for the last-trip widget: high while recording, low when there is no trip yet.
+    public func lastTripRelevanceScore(isRecording: Bool) -> Float {
+        if isRecording { return 1 }
+        return lastTripID == nil ? 0 : 0.3
+    }
+
     public var trendRatio: Double? {
         guard previousMonthTotal > 0 else { return nil }
         return (projectedTotal - previousMonthTotal) / previousMonthTotal

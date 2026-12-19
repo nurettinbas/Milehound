@@ -11,8 +11,11 @@ final class Trip {
     var startAddress: String?
     var endAddress: String?
     var note: String?
-    /// Unused by product UI/search/export; retained so existing stores open without a schema bump.
+    /// Trip title. `labelOriginRaw` says who wrote it; read it through `TripTitleBuilder`.
     var label: String?
+    /// `TripLabelOrigin` raw value: `user`, or `model:<language>:<fingerprint>`. `nil` with a label
+    /// means a title written before origins existed (treated as the user's).
+    var labelOriginRaw: String?
     var categoryRaw: String
     var geocodeStatusRaw: String
     var maxSpeedMps: Double?

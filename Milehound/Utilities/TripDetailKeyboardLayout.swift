@@ -51,6 +51,7 @@ enum TripDetailKeyboardLayout {
 
 /// Text fields in the trip-detail edit form, in navigation order.
 enum TripDetailFocusedField: Int, Hashable, CaseIterable, Comparable {
+    case title
     case startPlace
     case endPlace
     case startAddress
@@ -77,6 +78,8 @@ enum TripDetailFocusedField: Int, Hashable, CaseIterable, Comparable {
     /// Toolbar / accessibility title. Fuel labels are vehicle-dependent.
     func title(consumptionLabel: String, fuelPriceLabel: String) -> String {
         switch self {
+        case .title:
+            return L10n.string("trip.title.field")
         case .startPlace:
             return L10n.tripStartPlaceName
         case .endPlace:

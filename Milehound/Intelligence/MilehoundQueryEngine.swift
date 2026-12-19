@@ -21,20 +21,34 @@ actor MilehoundQueryEngine {
     func answer(_ query: MilehoundQuery, now: Date = Date(), calendar: Calendar = .current) async -> MilehoundQueryAnswer {
         revision &+= 1
         let worker = resolvedWorker()
-        let interval = query.period.interval(now: now, calendar: calendar)
+        var query = query
+        if query.topic.ignoresPeriod { query.month = nil }
+        if !query.topic.isTripTopic { query.tripScope = .all }
+        let interval = query.interval(now: now, calendar: calendar)
         var answer = MilehoundQueryAnswer(query: query)
         answer.vehicleName = await worker.vehicleName(for: query.vehicleID)
 
         switch query.topic {
-        case .distance, .tripCount:
-            let totals = await worker.distance(in: interval, vehicleID: query.vehicleID)
+        case .distance, .tripCount, .tripCost:
+            let totals = await worker.tripTotals(in: interval, vehicleID: query.vehicleID, scope: query.tripScope)
+            answer.scopeBasis = totals.basis
             guard totals.tripCount > 0 else { return answer }
-            if query.topic == .distance {
+            switch query.topic {
+            case .distance:
                 answer.primary = .distance(meters: totals.meters)
                 answer.secondary = .count(totals.tripCount)
-            } else {
+            case .tripCount:
                 answer.primary = .count(totals.tripCount)
                 answer.secondary = .distance(meters: totals.meters)
+            default:
+                // No fuel price or consumption yet: trips exist but cost cannot be estimated.
+                guard totals.fuelCost > 0 else {
+                    answer.needsSetup = true
+                    return answer
+                }
+                answer.primary = .currency(totals.fuelCost)
+                answer.secondary = .count(totals.tripCount)
+                answer.tertiary = .distance(meters: totals.meters)
             }
 
         case .expenseTotal:
@@ -81,7 +95,7 @@ actor MilehoundQueryEngine {
             answer.secondary = .distance(meters: totals.meters)
 
         case .compareToPreviousPeriod:
-            let previous = query.period.previousInterval(now: now, calendar: calendar)
+            let previous = query.previousInterval(now: now, calendar: calendar)
             let snapshot = await costSnapshot(interval, compare: previous, vehicleID: query.vehicleID)
             guard snapshot.total > 0 || snapshot.previousTotal > 0 else { return answer }
             answer.primary = .currency(snapshot.total)
@@ -117,8 +131,10 @@ actor MilehoundQueryEngine {
             }
 
         case .averageMonthlySpend:
-            let period: MilehoundQueryPeriod = [.today, .thisWeek, .thisMonth, .lastMonth].contains(query.period) ? .thisYear : query.period
+            let period: MilehoundQueryPeriod = query.month != nil || [.today, .thisWeek, .thisMonth, .lastMonth].contains(query.period)
+                ? .thisYear : query.period
             answer.query.period = period
+            answer.query.month = nil
             let window = period.interval(now: now, calendar: calendar)
             let snapshot = await costSnapshot(window, compare: nil, vehicleID: query.vehicleID)
             guard snapshot.total > 0 else { return answer }
@@ -225,10 +241,13 @@ struct VehicleFuelInsight: Sendable, Equatable {
     var vehicleName: String
     /// Nil until the vehicle has a tank size and one full fill.
     var level: FuelTankLevel?
-    /// Last measured fill-up interval vs. the trip estimate, in percent. Nil without two full fills.
+    /// Recent measured fill-up intervals vs. the trip estimate, in percent. Nil below three full fills.
     var deviationPercent: Double?
+    var deviationIntervalCount: Int
+    /// Tank size missing: estimated litres burned since the last full fill.
+    var consumedSinceFullLitres: Double?
+    var lastFullFill: Date?
     var hasTankCapacity: Bool
-    var hasFullFill: Bool
 }
 
 /// Store reads the loaders do not cover: rollup distance, fills, installments, care, tank.
@@ -237,6 +256,13 @@ actor MilehoundQueryWorker {
     struct DistanceTotals: Sendable, Equatable {
         var meters: Double
         var tripCount: Int
+    }
+
+    struct TripTotals: Sendable, Equatable {
+        var meters: Double = 0
+        var tripCount = 0
+        var fuelCost: Double = 0
+        var basis: MilehoundScopeBasis?
     }
 
     struct Installment: Sendable, Equatable {
@@ -257,17 +283,70 @@ actor MilehoundQueryWorker {
     }
 
     func distance(in interval: DateInterval, vehicleID: UUID?) -> DistanceTotals {
+        let totals = rollupTotals(in: interval, vehicleID: vehicleID, categoryID: nil)
+        return DistanceTotals(meters: totals.meters, tripCount: totals.tripCount)
+    }
+
+    /// Distance, trip count, and estimated fuel cost for the trips a scope selects.
+    func tripTotals(in interval: DateInterval, vehicleID: UUID?, scope: MilehoundTripScope) -> TripTotals {
+        switch scope {
+        case .all:
+            return rollupTotals(in: interval, vehicleID: vehicleID, categoryID: nil)
+        case .category(let key):
+            return rollupTotals(in: interval, vehicleID: vehicleID, categoryID: key)
+        case .commute:
+            guard let anchors = CommuteAnchors.saved(in: modelContext) else {
+                var totals = rollupTotals(in: interval, vehicleID: vehicleID, categoryID: BuiltInCategory.businessID.uuidString)
+                totals.basis = .businessCategory
+                return totals
+            }
+            return commuteTotals(in: interval, vehicleID: vehicleID, anchors: anchors)
+        }
+    }
+
+    /// Day rollups: the same totals Stats reads, at the cost of a few rows per day.
+    private func rollupTotals(in interval: DateInterval, vehicleID: UUID?, categoryID: String?) -> TripTotals {
         let start = interval.start
         let end = interval.end
-        let descriptor = FetchDescriptor<TripDailyRollup>(
-            predicate: #Predicate { $0.dayStart >= start && $0.dayStart < end }
-        )
+        let descriptor: FetchDescriptor<TripDailyRollup>
+        if let categoryID {
+            descriptor = FetchDescriptor(predicate: #Predicate { $0.dayStart >= start && $0.dayStart < end && $0.categoryID == categoryID })
+        } else {
+            descriptor = FetchDescriptor(predicate: #Predicate { $0.dayStart >= start && $0.dayStart < end })
+        }
         let key = vehicleID.map { TripDailyRollup.vehicleKey(for: $0) }
-        let rows = ((try? modelContext.fetch(descriptor)) ?? []).filter { key == nil || $0.vehicleKey == key }
-        return DistanceTotals(
-            meters: rows.reduce(0) { $0 + $1.distanceMeters },
-            tripCount: rows.reduce(0) { $0 + $1.tripCount }
+        var totals = TripTotals()
+        for row in (try? modelContext.fetch(descriptor)) ?? [] where key == nil || row.vehicleKey == key {
+            totals.meters += row.distanceMeters
+            totals.tripCount += row.tripCount
+            totals.fuelCost += row.estimatedFuelCost
+        }
+        return totals
+    }
+
+    /// Home ↔ Work trips. Reads stored endpoints only; route points are never loaded.
+    private func commuteTotals(in interval: DateInterval, vehicleID: UUID?, anchors: CommuteAnchors) -> TripTotals {
+        let start = interval.start
+        let end = interval.end
+        var descriptor = FetchDescriptor<Trip>(
+            predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start && $0.startedAt < end }
         )
+        descriptor.propertiesToFetch = [
+            \.startedAt, \.endedAt, \.distanceMeters, \.vehicleID, \.estimatedFuelCost,
+            \.startLatitude, \.startLongitude, \.endLatitude, \.endLongitude,
+            \.startPlaceName, \.endPlaceName,
+        ]
+        var totals = TripTotals(basis: .savedPlaces)
+        for trip in (try? modelContext.fetch(descriptor)) ?? [] where vehicleID == nil || trip.vehicleID == vehicleID {
+            guard anchors.isCommute(
+                start: .init(latitude: trip.startLatitude, longitude: trip.startLongitude, placeName: trip.startPlaceName),
+                end: .init(latitude: trip.endLatitude, longitude: trip.endLongitude, placeName: trip.endPlaceName)
+            ) else { continue }
+            totals.meters += trip.distanceMeters
+            totals.tripCount += 1
+            totals.fuelCost += StatsViewModel.fuelCost(for: trip)
+        }
+        return totals
     }
 
     func fuelVolume(in interval: DateInterval, vehicleID: UUID?) -> Double {
@@ -314,12 +393,23 @@ actor MilehoundQueryWorker {
             consumptionPer100: vehicle.consumption,
             intervals: intervals
         )
+        let deviation = FillUpIntervalCalibrator.recentDeviation(intervals)
+        let consumed = level == nil
+            ? FuelTankLevelEstimator.consumedSinceLastFull(
+                fills: records.fills,
+                trips: records.trips,
+                consumptionPer100: vehicle.consumption,
+                intervals: intervals
+            )
+            : nil
         return VehicleFuelInsight(
             vehicleName: vehicle.name,
             level: level,
-            deviationPercent: FillUpIntervalCalibrator.latestDeviationPercent(intervals),
-            hasTankCapacity: vehicle.fuelTankCapacityLitres != nil,
-            hasFullFill: records.fills.contains(where: \.isFull)
+            deviationPercent: deviation?.percent,
+            deviationIntervalCount: deviation?.intervalCount ?? 0,
+            consumedSinceFullLitres: consumed?.litres,
+            lastFullFill: level?.lastFullFill ?? consumed?.since,
+            hasTankCapacity: vehicle.fuelTankCapacityLitres != nil
         )
     }
 
