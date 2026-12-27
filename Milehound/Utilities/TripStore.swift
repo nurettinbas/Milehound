@@ -12,17 +12,26 @@ enum TripStore {
     }
 
     static func completedSince(_ date: Date, from context: ModelContext) -> [Trip] {
-        let minimum = date.timeIntervalSinceReferenceDate
-        return completed(from: context).filter { trip in
-            trip.startedAt.timeIntervalSinceReferenceDate >= minimum
-        }
+        let descriptor = FetchDescriptor<Trip>(
+            predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= date }
+        )
+        return (try? context.fetch(descriptor)) ?? []
     }
 
     static func completedBefore(_ date: Date, from context: ModelContext) -> [Trip] {
-        let maximum = date.timeIntervalSinceReferenceDate
-        return completed(from: context).filter { trip in
-            trip.startedAt.timeIntervalSinceReferenceDate < maximum
-        }
+        let descriptor = FetchDescriptor<Trip>(
+            predicate: #Predicate { $0.endedAt != nil && $0.startedAt < date }
+        )
+        return (try? context.fetch(descriptor)) ?? []
+    }
+
+    /// Finished trips whose addresses still need a lookup.
+    static func completedAwaitingGeocode(from context: ModelContext) -> [Trip] {
+        let complete = GeocodeStatus.complete.rawValue
+        let descriptor = FetchDescriptor<Trip>(
+            predicate: #Predicate { $0.endedAt != nil && $0.geocodeStatusRaw != complete }
+        )
+        return (try? context.fetch(descriptor)) ?? []
     }
 
     /// Unfinished trips are rare. Cap the read so a tab refresh never materializes the library.
@@ -42,7 +51,9 @@ enum TripStore {
     }
 
     static func trip(id: UUID, from context: ModelContext) -> Trip? {
-        all(from: context).first { $0.id == id }
+        var descriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first
     }
 
     /// Prefer persisted App Group trip ID; fall back to startedAt match, then newest orphan.
@@ -70,26 +81,25 @@ enum TripStore {
 
     static func syncWidgetWeekDistance(in context: ModelContext) {
         let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+        let monthInterval = StatsViewModel.calendarMonthInterval(containing: Date())
+        // One bounded read feeds the week, month, and today figures.
+        let recentTrips = completedSince(min(weekAgo, monthInterval.start), from: context)
         let weekTrips = StatsViewModel.trips(
             in: DateInterval(start: weekAgo, end: Date()),
-            from: completedSince(weekAgo, from: context)
+            from: recentTrips
         )
         let stats = StatsViewModel.stats(for: weekTrips, includeNightRatio: false)
         let defaults = UserDefaults(suiteName: "group.com.milehound.app")
         defaults?.set(stats.totalDistanceMeters, forKey: "stats.weekDistance")
 
-        let monthInterval = StatsViewModel.calendarMonthInterval(containing: Date())
-        let monthTrips = StatsViewModel.trips(
-            in: monthInterval,
-            from: completedSince(monthInterval.start, from: context)
-        )
+        let monthTrips = StatsViewModel.trips(in: monthInterval, from: recentTrips)
         defaults?.set(
             StatsViewModel.stats(for: monthTrips, includeNightRatio: false).totalDistanceMeters,
             forKey: "stats.monthDistance"
         )
 
         let startOfDay = Calendar.current.startOfDay(for: Date())
-        let todayTrips = completedSince(startOfDay, from: context)
+        let todayTrips = recentTrips.filter { $0.startedAt >= startOfDay }
         let todayDistance = todayTrips.reduce(0) { $0 + $1.distanceMeters }
         TodayKmProvider.syncTodayDistance(todayDistance)
         PremiumWidgetBridge.sync(in: context)

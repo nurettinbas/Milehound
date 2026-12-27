@@ -1,5 +1,6 @@
 import ActivityKit
 import AppIntents
+import CoreLocation
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -623,37 +624,51 @@ private struct LiveActivityIslandButton<Intent: AppIntent>: View {
 private struct LiveActivityPlaybackControl: View {
     let isPaused: Bool
     var size: CGFloat = 38
+    /// Island capsule: glyph + "Pause" / "Resume" on a neutral fill instead of a tinted disc.
+    var showsTitle: Bool = false
 
     @State private var displayPaused: Bool
 
-    init(isPaused: Bool, size: CGFloat = 38) {
+    init(isPaused: Bool, size: CGFloat = 38, showsTitle: Bool = false) {
         self.isPaused = isPaused
         self.size = size
+        self.showsTitle = showsTitle
         _displayPaused = State(initialValue: isPaused)
     }
 
     var body: some View {
         Button(intent: WidgetTogglePauseResumeIntent(wasPaused: displayPaused)) {
-            ZStack {
-                LiveActivityBounceGlyph(
-                    systemName: "pause.fill",
-                    isActive: !displayPaused,
-                    size: size
-                )
-                LiveActivityBounceGlyph(
-                    systemName: "play.fill",
-                    isActive: displayPaused,
-                    size: size,
-                    offsetX: 0.8
-                )
+            HStack(spacing: 6) {
+                ZStack {
+                    LiveActivityBounceGlyph(
+                        systemName: "pause.fill",
+                        isActive: !displayPaused,
+                        size: size
+                    )
+                    LiveActivityBounceGlyph(
+                        systemName: "play.fill",
+                        isActive: displayPaused,
+                        size: size,
+                        offsetX: 0.8
+                    )
+                }
+                if showsTitle {
+                    Text(displayPaused ? WidgetL10n.resume : WidgetL10n.pause)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .contentTransition(.opacity)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, showsTitle ? 8 : 0)
+            .frame(maxWidth: showsTitle ? nil : .infinity, maxHeight: .infinity)
         }
         .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.circle)
+        .buttonBorderShape(showsTitle ? .capsule : .circle)
         .controlSize(.mini)
-        .tint(displayPaused ? WidgetPalette.resume : WidgetPalette.paused)
-        .frame(width: size, height: size)
+        .tint(controlTint)
+        .frame(width: showsTitle ? nil : size, height: size)
         .keyframeAnimator(initialValue: CGFloat(1), trigger: displayPaused) { view, scale in
             view.scaleEffect(scale)
         } keyframes: { _ in
@@ -670,6 +685,11 @@ private struct LiveActivityPlaybackControl: View {
             displayPaused = newValue
         }
         .accessibilityLabel(displayPaused ? WidgetL10n.resume : WidgetL10n.pause)
+    }
+
+    /// Pause = orange, Resume = green, so the capsule's colour says which action it is.
+    private var controlTint: Color {
+        displayPaused ? WidgetPalette.resume : WidgetPalette.paused
     }
 }
 
@@ -730,80 +750,258 @@ private func liveActivityMetricValues(
     return (duration, distance, speed)
 }
 
-/// Equal-width Island column: small label on top, value below (same size across columns).
-private struct LiveActivityIslandMetricColumn: View {
-    let label: String
-    let value: String
-    var valueFontSize: CGFloat = 15
+private func liveActivityIslandAccent(_ state: TripRecordingAttributes.ContentState) -> Color {
+    state.isPaused ? WidgetPalette.paused : WidgetPalette.tint(for: .light)
+}
+
+/// Expanded Island leading: the vehicle photo (App Group thumb) or its side-profile symbol,
+/// large enough to recognise at a glance.
+private struct LiveActivityIslandVehicle: View {
+    let state: TripRecordingAttributes.ContentState
 
     var body: some View {
-        VStack(alignment: .center, spacing: 2) {
-            Text(label)
-                .font(.system(size: LiveActivityMetricTypeScale.labelSize, weight: .medium))
-                .foregroundStyle(.white.opacity(0.45))
-                .lineLimit(1)
-                .allowsTightening(true)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-            Text(value)
-                .font(.system(size: valueFontSize, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .monospacedDigit()
-                .lineLimit(1)
-                .allowsTightening(true)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-        }
-        .frame(maxWidth: .infinity)
-        .clipped()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label): \(value)")
+        LiveActivityCarIcon(
+            side: 50,
+            photoRevision: state.vehiclePhotoRevision,
+            symbolTint: .white
+        )
+        .padding(.leading, 2)
+        .accessibilityHidden(true)
     }
 }
 
-/// Expanded Island row: car + three metrics sharing one value font size.
-private struct LiveActivityIslandExpandedMetrics: View {
+/// Expanded Island trailing: elapsed time with a quiet status line under it.
+private struct LiveActivityIslandClock: View {
+    let state: TripRecordingAttributes.ContentState
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(DateFormatters.formatDuration(TimeInterval(state.elapsedSeconds)))
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(state.isPaused ? WidgetPalette.paused : .white)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(state.isPaused ? WidgetPalette.paused : Color.green)
+                    .frame(width: 6, height: 6)
+                Text(state.isPaused ? WidgetL10n.tripPaused : WidgetL10n.tripActive)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+                    // Trailing region is narrow; shrink rather than truncate "Trip paused".
+                    .minimumScaleFactor(0.6)
+            }
+        }
+        .padding(.trailing, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Expanded Island bottom: one row — distance / speed, then the two controls.
+private struct LiveActivityIslandRouteFooter: View {
     let state: TripRecordingAttributes.ContentState
 
     var body: some View {
         let metrics = liveActivityMetricValues(state)
-        let valueFontSize = LiveActivityMetricTypeScale.valueSize(
-            for: [metrics.duration, metrics.distance, metrics.speed],
-            compact: false
-        )
-        HStack(alignment: .center, spacing: 0) {
-            VStack(spacing: 2) {
-                // Match metric label height so the car lines up with values.
-                Text(" ")
-                    .font(.system(size: LiveActivityMetricTypeScale.labelSize, weight: .medium))
-                    .opacity(0)
-                LiveActivityCarIcon(
-                    side: 36,
-                    photoRevision: state.vehiclePhotoRevision,
-                    symbolTint: .white
-                )
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(metrics.distance)
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(metrics.speed)
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
 
-            LiveActivityIslandMetricColumn(
-                label: WidgetL10n.duration,
-                value: metrics.duration,
-                valueFontSize: valueFontSize
-            )
+            Spacer(minLength: 6)
 
-            LiveActivityIslandMetricColumn(
-                label: WidgetL10n.distance,
-                value: metrics.distance,
-                valueFontSize: valueFontSize
-            )
-
-            LiveActivityIslandMetricColumn(
-                label: WidgetL10n.speed,
-                value: metrics.speed,
-                valueFontSize: valueFontSize
+            LiveActivityPlaybackControl(isPaused: state.isPaused, size: 34, showsTitle: true)
+            LiveActivityIslandButton(
+                title: WidgetL10n.stop,
+                systemImage: "stop.fill",
+                tint: WidgetPalette.stop,
+                intent: WidgetStopRecordingIntent(),
+                size: 34
             )
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+    }
+}
+
+/// Center strip of the expanded Island.
+/// - Destination planned: a fixed wave, accent up to `progress`, grey for the rest.
+/// - Free ride: the real route silhouette, smoothed into curves, live dot at its end.
+/// - Too short to draw yet: the same wave, faint, with the live dot at its start.
+private struct LiveActivityRouteStrip: View {
+    let points: [CGPoint]
+    let progress: Double?
+    let accent: Color
+    /// A short strip keeps the side inset but needs a smaller top/bottom one to draw a curve.
+    var verticalInset: CGFloat = 8
+
+    private let inset: CGFloat = 8
+    private let lineWidth: CGFloat = 3.5
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                if let progress {
+                    let wave = LiveActivityRouteLayout.wave(in: geo.size, inset: inset, verticalInset: verticalInset)
+                    let fraction = CGFloat(min(max(progress, 0), 1))
+                    LiveActivityRoutePath(points: wave, smooth: true)
+                        .stroke(Color.white.opacity(0.18), style: stroke)
+                    LiveActivityRoutePath(points: wave, smooth: true)
+                        .trim(from: 0, to: fraction)
+                        .stroke(accent, style: stroke)
+                    if let first = wave.first { startDot.position(first) }
+                    liveDot.position(LiveActivityRouteLayout.point(along: wave, fraction: fraction))
+                } else {
+                    let placed = LiveActivityRouteLayout.place(points, in: geo.size, inset: inset, verticalInset: verticalInset)
+                    // Two points are only a straight segment; wait for a third before drawing the ride.
+                    if let first = placed.first, let last = placed.last, placed.count >= 3 {
+                        LiveActivityRoutePath(points: placed, smooth: true)
+                            .stroke(accent, style: stroke)
+                        startDot.position(first)
+                        liveDot.position(last)
+                    } else {
+                        // No route yet: a faint wave, so the strip reads as a road from the first second.
+                        let wave = LiveActivityRouteLayout.wave(in: geo.size, inset: inset, verticalInset: verticalInset)
+                        LiveActivityRoutePath(points: wave, smooth: true)
+                            .stroke(Color.white.opacity(0.18), style: stroke)
+                        if let first = wave.first { liveDot.position(first) }
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var stroke: StrokeStyle {
+        StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+    }
+
+    private var startDot: some View {
+        Circle()
+            .fill(Color.black)
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.6), lineWidth: 1.5))
+            .frame(width: 8, height: 8)
+    }
+
+    private var liveDot: some View {
+        ZStack {
+            Circle()
+                .fill(accent.opacity(0.3))
+                .frame(width: 16, height: 16)
+            Circle()
+                .fill(accent)
+                .overlay(Circle().stroke(Color.black, lineWidth: 1.5))
+                .frame(width: 8, height: 8)
+        }
+    }
+}
+
+private struct LiveActivityRoutePath: Shape {
+    let points: [CGPoint]
+    var smooth: Bool = false
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        guard smooth, points.count > 2 else {
+            path.addLines(points)
+            return path
+        }
+        // Catmull-Rom through every point, as cubic Béziers: corners become soft curves
+        // while the line still passes through the recorded positions.
+        for i in 0..<(points.count - 1) {
+            let p0 = points[max(i - 1, 0)]
+            let p1 = points[i]
+            let p2 = points[i + 1]
+            let p3 = points[min(i + 2, points.count - 1)]
+            let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+            let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+            path.addCurve(to: p2, control1: c1, control2: c2)
+        }
+        return path
+    }
+}
+
+enum LiveActivityRouteLayout {
+    /// Fits unit-space route points into `size`. Uniform scale first, then up to 3× stretch per
+    /// axis so a north–south ride still reads inside a wide, short strip.
+    static func place(
+        _ points: [CGPoint],
+        in size: CGSize,
+        inset: CGFloat,
+        verticalInset: CGFloat? = nil
+    ) -> [CGPoint] {
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: verticalInset ?? inset)
+        guard points.count >= 2, rect.width > 0, rect.height > 0 else { return [] }
+        let xs = points.map(\.x)
+        let ys = points.map(\.y)
+        guard let minX = xs.min(), let maxX = xs.max(),
+              let minY = ys.min(), let maxY = ys.max() else { return [] }
+        let fitX = rect.width / max(maxX - minX, 0.0001)
+        let fitY = rect.height / max(maxY - minY, 0.0001)
+        let uniform = min(fitX, fitY)
+        let scaleX = min(fitX, uniform * 3)
+        let scaleY = min(fitY, uniform * 3)
+        let offsetX = rect.midX - (minX + maxX) / 2 * scaleX
+        let offsetY = rect.midY - (minY + maxY) / 2 * scaleY
+        return points.map { CGPoint(x: $0.x * scaleX + offsetX, y: $0.y * scaleY + offsetY) }
+    }
+
+    /// Fixed decorative wave for a planned route: starts low, crest, trough, crest.
+    static func wave(
+        in size: CGSize,
+        inset: CGFloat,
+        verticalInset: CGFloat? = nil,
+        samples: Int = 24
+    ) -> [CGPoint] {
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: verticalInset ?? inset)
+        guard rect.width > 0, rect.height > 0, samples >= 2 else { return [] }
+        let amplitude = rect.height / 2
+        return (0..<samples).map { i in
+            let t = CGFloat(i) / CGFloat(samples - 1)
+            let y = rect.midY - amplitude * sin(2 * .pi * 1.3 * t - 0.5)
+            return CGPoint(x: rect.minX + rect.width * t, y: y)
+        }
+    }
+
+    /// Point at `fraction` of the polyline's length (matches `trim(to:)` closely enough for a dot).
+    static func point(along points: [CGPoint], fraction: CGFloat) -> CGPoint {
+        guard let first = points.first else { return .zero }
+        guard points.count >= 2 else { return first }
+        var lengths: [CGFloat] = []
+        lengths.reserveCapacity(points.count - 1)
+        for i in 1..<points.count {
+            lengths.append(hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
+        }
+        var remaining = lengths.reduce(0, +) * min(max(fraction, 0), 1)
+        for (i, length) in lengths.enumerated() {
+            if remaining <= length, length > 0 {
+                let t = remaining / length
+                return CGPoint(
+                    x: points[i].x + (points[i + 1].x - points[i].x) * t,
+                    y: points[i].y + (points[i + 1].y - points[i].y) * t
+                )
+            }
+            remaining -= length
+        }
+        return points[points.count - 1]
     }
 }
 
@@ -1026,50 +1224,30 @@ private func liveActivityDynamicIsland(
     context: ActivityViewContext<TripRecordingAttributes>
 ) -> DynamicIsland {
     DynamicIsland {
-        // One full-width row — avoid `.leading`/`.trailing` (they pin content to edges
-        // and leave a dead gap in the middle). Icon + three equal metric columns, centered.
+        // Vehicle beside the camera on the left, clock on the right, route + controls below.
+        DynamicIslandExpandedRegion(.leading) {
+            LiveActivityIslandVehicle(state: context.state)
+        }
+
+        DynamicIslandExpandedRegion(.trailing) {
+            LiveActivityIslandClock(state: context.state)
+        }
+
+        // Route sits under the camera, between vehicle and clock. The center region starts
+        // below the camera, so it must stay short: at 30 pt it outgrew the vehicle/clock band
+        // and pushed the controls past the ~160 pt cap, clipping them.
         DynamicIslandExpandedRegion(.center) {
-            LiveActivityIslandExpandedMetrics(state: context.state)
+            LiveActivityRouteStrip(
+                points: LiveActivityRouteShape.points(context.state.routeShape),
+                progress: context.state.routeProgress,
+                accent: liveActivityIslandAccent(context.state),
+                verticalInset: 3
+            )
+            .frame(height: 16)
         }
 
         DynamicIslandExpandedRegion(.bottom) {
-            VStack(spacing: 0) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.14))
-                    .frame(height: 0.5)
-                    .padding(.bottom, 8)
-
-                HStack(alignment: .center, spacing: 12) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "mappin.and.ellipse")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .frame(width: 26, height: 26)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.white.opacity(0.12))
-                            )
-                        Circle()
-                            .fill(context.state.isPaused ? WidgetPalette.paused : Color.green)
-                            .frame(width: 7, height: 7)
-                        Text(context.state.isPaused ? WidgetL10n.tripPaused : WidgetL10n.tripActive)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-
-                    LiveActivityPlaybackControl(isPaused: context.state.isPaused, size: 36)
-                    LiveActivityIslandButton(
-                        title: WidgetL10n.stop,
-                        systemImage: "stop.fill",
-                        tint: WidgetPalette.stop,
-                        intent: WidgetStopRecordingIntent(),
-                        size: 36
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
+            LiveActivityIslandRouteFooter(state: context.state)
         }
     } compactLeading: {
         LiveActivityCarIcon(
@@ -1134,6 +1312,7 @@ struct MilehoundWidgetBundle: WidgetBundle {
 } contentStates: {
     TripRecordingAttributes.ContentState.previewShort
     TripRecordingAttributes.ContentState.previewLong
+    TripRecordingAttributes.ContentState.previewPlanned
 }
 
 private extension TripRecordingAttributes.ContentState {
@@ -1144,6 +1323,35 @@ private extension TripRecordingAttributes.ContentState {
 
     /// Long values that used to overlap: 1:08:24 / 138.9 km / 88 km/s.
     static var previewLong: Self {
-        .init(elapsedSeconds: 4104, distanceMeters: 138_900, currentSpeedKmh: 88, isPaused: false)
+        .init(
+            elapsedSeconds: 4104,
+            distanceMeters: 138_900,
+            currentSpeedKmh: 88,
+            isPaused: false,
+            routeShape: LiveActivityRouteShape.encode(previewRoute)
+        )
+    }
+
+    /// Planned destination, 60 % of the way there.
+    static var previewPlanned: Self {
+        .init(
+            elapsedSeconds: 1122,
+            distanceMeters: 12_400,
+            currentSpeedKmh: 48,
+            isPaused: false,
+            routeShape: LiveActivityRouteShape.encode(previewRoute),
+            routeProgress: 0.6
+        )
+    }
+
+    /// A winding west→east ride so the Island preview shows a real silhouette.
+    static var previewRoute: [CLLocationCoordinate2D] {
+        (0..<60).map { i in
+            let t = Double(i) / 59
+            return CLLocationCoordinate2D(
+                latitude: 41.0 + 0.02 * sin(t * .pi * 3) + 0.01 * t,
+                longitude: 28.9 + 0.25 * t
+            )
+        }
     }
 }

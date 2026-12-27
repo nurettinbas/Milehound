@@ -15,6 +15,13 @@ struct ReceiptTextLine: Equatable, Sendable {
     let text: String
     let box: CGRect
     var source: ReceiptTextSource = .accurate
+    /// Long integers on the line with their own boxes. Filled for display photos only.
+    var digitRuns: [DigitRun] = []
+
+    struct DigitRun: Equatable, Sendable {
+        let digits: String
+        let box: CGRect
+    }
 }
 
 /// Text lines plus QR payloads from one Vision pass over the same image.
@@ -94,8 +101,51 @@ enum ReceiptTextRecognizer {
             if let inverted = invertedGray(detail) {
                 lines += try displayPass(inverted, orientation: orientation, level: .fast)
             }
+            lines += closeUpTenths(CIImage(cgImage: cgImage).oriented(orientation), lines: lines)
             return lines
         }.value
+    }
+
+    private static let maxCloseUps = 4
+    private static let closeUpDigitHeight: CGFloat = 64
+
+    /// A decimal point on a small odometer is a few pixels: over the whole photo every pass can
+    /// read "19218.2 km" as "192182 km". Each long integer is read once more from a close-up.
+    /// A close-up only gives a point back to the same digits; it never adds a new number.
+    private static func closeUpTenths(_ image: CIImage, lines: [ReceiptTextLine]) -> [ReceiptTextLine] {
+        let extent = image.extent
+        var targets: [ReceiptTextLine.DigitRun] = []
+        for line in lines {
+            for run in line.digitRuns where !targets.contains(where: { $0.digits == run.digits && $0.box.intersects(run.box) }) {
+                targets.append(run)
+            }
+        }
+        // The odometer is the longest number on a cluster.
+        targets.sort { $0.digits.count > $1.digits.count }
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        return targets.prefix(maxCloseUps).compactMap { target in
+            let height = target.box.height * extent.height
+            guard height > 0 else { return nil }
+            // Vision boxes have a top-left origin here; Core Image counts from the bottom.
+            let region = CGRect(
+                x: extent.minX + target.box.minX * extent.width,
+                y: extent.minY + (1 - target.box.maxY) * extent.height,
+                width: target.box.width * extent.width,
+                height: height
+            )
+            .insetBy(dx: -height * 2.5, dy: -height * 0.8)
+            .intersection(extent)
+            let closeUp = image.cropped(to: region).applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: max(1, closeUpDigitHeight / height), kCIInputAspectRatioKey: 1.0,
+            ])
+            // A bonus pass: when it fails, the readings already found still count.
+            guard let cgImage = context.createCGImage(closeUp, from: closeUp.extent.integral),
+                  let found = try? displayPass(cgImage, orientation: .up, level: .accurate) else { return nil }
+            return found.lazy
+                .compactMap { DisplayReadingParser.tenthsReading(of: target.digits, in: $0.text) }
+                .first
+                .map { ReceiptTextLine(text: $0, box: target.box) }
+        }
     }
 
     private static func displayPass(
@@ -112,7 +162,16 @@ enum ReceiptTextRecognizer {
             let vision = observation.boundingBox
             let box = CGRect(x: vision.minX, y: 1 - vision.maxY, width: vision.width, height: vision.height)
             let source: ReceiptTextSource = level == .fast ? .fast : .accurate
-            return observation.topCandidates(3).map { ReceiptTextLine(text: $0.string, box: box, source: source) }
+            return observation.topCandidates(3).map { candidate in
+                let runs = candidate.string.matches(of: #/\d{4,8}/#).map { match -> ReceiptTextLine.DigitRun in
+                    let digits = String(match.output)
+                    guard let run = (try? candidate.boundingBox(for: match.range))?.boundingBox else {
+                        return .init(digits: digits, box: box)
+                    }
+                    return .init(digits: digits, box: CGRect(x: run.minX, y: 1 - run.maxY, width: run.width, height: run.height))
+                }
+                return ReceiptTextLine(text: candidate.string, box: box, source: source, digitRuns: runs)
+            }
         }
     }
 

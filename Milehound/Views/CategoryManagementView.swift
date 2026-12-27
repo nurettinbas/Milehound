@@ -52,30 +52,35 @@ struct CategoryManagementView: View {
 
     var body: some View {
         Section(L10n.categorySection) {
-            ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
-                HStack(spacing: 10) {
-                    Image(systemName: category.systemImage)
-                        .font(.subheadline)
-                        .glassSecondaryInk()
-                        .frame(width: 18)
-                    Text(category.name)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                    if category.isBuiltIn {
-                        Spacer(minLength: 8)
-                        Text(L10n.categoryBuiltinBadge)
-                            .font(.caption2)
-                            .glassSecondaryInk()
+            if !categories.isEmpty {
+                // The add field stays below the window, closing the card.
+                BoundedListRegion(rowCount: categories.count, closesCard: false, opensCard: true) {
+                    ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
+                        HStack(spacing: 10) {
+                            Image(systemName: category.systemImage)
+                                .font(.subheadline)
+                                .glassSecondaryInk()
+                                .frame(width: 18)
+                            Text(category.name)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            if category.isBuiltIn {
+                                Spacer(minLength: 8)
+                                Text(L10n.categoryBuiltinBadge)
+                                    .font(.caption2)
+                                    .glassSecondaryInk()
+                            }
+                        }
+                        .glassBoundedRow(position: GlassRowPosition.index(index, in: rowCount), index: index)
+                        .listRowInsets(compactRowInsets)
+                        .confirmingDeleteSwipe(
+                            .category,
+                            allowsFullSwipe: !category.isBuiltIn,
+                            enabled: !category.isBuiltIn
+                        ) {
+                            deleteCategory(category)
+                        }
                     }
-                }
-                .glassRow(position: GlassRowPosition.index(index, in: rowCount))
-                .listRowInsets(compactRowInsets)
-                .confirmingDeleteSwipe(
-                    .category,
-                    allowsFullSwipe: !category.isBuiltIn,
-                    enabled: !category.isBuiltIn
-                ) {
-                    deleteCategory(category)
                 }
             }
 

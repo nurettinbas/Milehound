@@ -12,6 +12,7 @@ struct StatsDonutLegendGrid: View {
     let items: [StatsDonutLegendItem]
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.statsRevealProgress) private var revealProgress
 
     private var rows: [[StatsDonutLegendItem]] {
         stride(from: 0, to: items.count, by: StatsChartTheme.legendColumns).map { start in
@@ -22,23 +23,30 @@ struct StatsDonutLegendGrid: View {
 
     var body: some View {
         VStack(spacing: StatsChartTheme.legendRowSpacing) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                legendRow(row)
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                legendRow(row, startIndex: rowIndex * StatsChartTheme.legendColumns)
             }
         }
         .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
-    private func legendRow(_ row: [StatsDonutLegendItem]) -> some View {
+    private func legendRow(_ row: [StatsDonutLegendItem], startIndex: Int) -> some View {
         let columns = StatsChartTheme.legendColumns
         let spacing = StatsChartTheme.legendCellSpacing
 
         HStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack(spacing: spacing) {
-                ForEach(row) { item in
+                ForEach(Array(row.enumerated()), id: \.element.id) { index, item in
+                    let shown = revealProgress > 0
                     legendCell(item)
+                        .opacity(shown ? 1 : 0)
+                        .offset(y: shown ? 0 : 10)
+                        .animation(
+                            RecapInsightReveal.tile.delay(0.35 + Double(startIndex + index) * 0.07),
+                            value: shown
+                        )
                         .frame(maxWidth: .infinity)
                 }
             }

@@ -154,6 +154,41 @@ final class VehicleEditorDraftTests: XCTestCase {
         XCTAssertNil(vehicle.odometerAnchorKm)
     }
 
+    /// The vehicle screen stayed open while a trip was saved.
+    func testStaleOdometerTextDoesNotUndoATrip() async throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let context = container.mainContext
+        let vehicle = VehicleProfile(name: "Vespa")
+        context.insert(vehicle)
+        let start = Date().addingTimeInterval(-3_600)
+        VehicleOdometerService.setReading(km: 4_000, at: start, vehicle: vehicle, in: context)
+        var draft = VehicleEditorDraft(from: vehicle)
+
+        let trip = Trip(
+            startedAt: start.addingTimeInterval(60),
+            endedAt: start.addingTimeInterval(1_800),
+            distanceMeters: 25_000,
+            vehicleID: vehicle.id
+        )
+        context.insert(trip)
+        VehicleOdometerService.tripAdded(trip, in: context)
+        XCTAssertEqual(vehicle.currentOdometerKm, 4_025)
+
+        let defaults = UserDefaults(suiteName: "test.milehound.draft.stale.\(UUID().uuidString)")!
+        let settings = AppSettings(userDefaults: defaults)
+        draft.name = "Renamed"
+        try await draft.apply(to: vehicle, allVehicles: [vehicle], in: context, settings: settings)
+        XCTAssertEqual(vehicle.currentOdometerKm, 4_025)
+        XCTAssertEqual(vehicle.odometerAnchorKm, 4_000)
+
+        draft.syncOdometer(vehicle.currentOdometerKm)
+        XCTAssertEqual(draft.odometerKmText, "4025")
+
+        draft.odometerKmText = "4100"
+        draft.syncOdometer(4_030)
+        XCTAssertEqual(draft.odometerKmText, "4100")
+    }
+
     private func makeContainer() throws -> ModelContainer {
         try ModelContainer(
             for: Schema(versionedSchema: MilehoundSchemaV12.self),

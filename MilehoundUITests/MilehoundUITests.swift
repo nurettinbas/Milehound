@@ -121,6 +121,24 @@ final class MilehoundUITests: MilehoundUITestCase {
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
     }
 
+    /// Vehicle picker and Start share one leading capsule. iPad used to collapse
+    /// that pair into a circle around the vehicle Menu and drop Start.
+    func testStartCapsuleKeepsVehicleAndStartTogether() {
+        XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
+        let starts = app.buttons.matching(identifier: "shell.start")
+        let start = starts.allElementsBoundByIndex.first { $0.isHittable } ?? starts.firstMatch
+        let vehicle = app.descendants(matching: .any)["shell.vehicle"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: uiTimeout), "Start missing from the leading capsule")
+        XCTAssertTrue(vehicle.waitForExistence(timeout: uiTimeout), "Vehicle picker missing from the leading capsule")
+        XCTAssertGreaterThan(start.frame.minX, vehicle.frame.minX, "Start sits beside the vehicle picker")
+        XCTAssertEqual(start.frame.midY, vehicle.frame.midY, accuracy: 16, "Start and the vehicle picker share one capsule")
+        XCTAssertGreaterThan(
+            start.frame.maxX - vehicle.frame.minX,
+            64,
+            "The leading capsule collapsed to the vehicle circle"
+        )
+    }
+
     func testTabNavigationTripsStatsSettingsPairing() {
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
 
@@ -194,12 +212,19 @@ final class MilehoundUITests: MilehoundUITestCase {
         row.tap()
         let panel = app.descendants(matching: .any).matching(identifier: "tipJar.panel").firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
-        panel.swipeDown(velocity: .fast)
+        // The panel is in the tree before its opening animation ends; a gesture that early can be dropped.
+        for _ in 0..<3 where panel.exists {
+            panel.swipeDown(velocity: .fast)
+            if panel.waitForNonExistence(timeout: 3) { break }
+        }
         XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        for _ in 0..<3 where panel.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+            if panel.waitForNonExistence(timeout: 3) { break }
+        }
         XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
     }
 
@@ -309,7 +334,8 @@ final class MilehoundUITests: MilehoundUITestCase {
             "Orange palette swatch is in a lazy Settings grid and must be scrolled on screen"
         )
         orangeSwatch.tap()
-        XCTAssertTrue(orangeSwatch.isSelected)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: orangeSwatch)
+        XCTAssertEqual(XCTWaiter().wait(for: [selected], timeout: 5), .completed, "Orange should become the selected palette")
 
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
         tripsTab.tap()
@@ -804,11 +830,11 @@ final class PadLayoutUITests: MilehoundUITestCase {
         XCTAssertTrue(yearTab.waitForExistence(timeout: uiTimeout))
         yearTab.tap()
         let awards = app.descendants(matching: .any)["recap.section.awards"].firstMatch
-        let badges = app.descendants(matching: .any)["recap.section.badges"].firstMatch
+        let explore = app.descendants(matching: .any)["recap.section.explore"].firstMatch
         XCTAssertTrue(awards.waitForExistence(timeout: uiTimeout))
-        XCTAssertTrue(badges.waitForExistence(timeout: uiTimeout))
-        XCTAssertEqual(awards.frame.minY, badges.frame.minY, accuracy: 24)
-        XCTAssertGreaterThan(abs(awards.frame.midX - badges.frame.midX), 40)
+        XCTAssertTrue(explore.waitForExistence(timeout: uiTimeout))
+        XCTAssertEqual(awards.frame.minY, explore.frame.minY, accuracy: 24)
+        XCTAssertGreaterThan(abs(awards.frame.midX - explore.frame.midX), 40)
     }
 
     private func skipUnlessPad() throws {
@@ -837,7 +863,13 @@ class LiveMapPlannedRouteUITestCase: MilehoundUITestCase {
             throw XCTSkip("Recording did not start on this simulator (no location authorization).")
         }
         liveMapOpenButton().tap()
-        XCTAssertTrue(element("liveMap.destination").waitForExistence(timeout: uiTimeout))
+        // On a fresh simulator the "Always" location alert covers this tap. Closing it removes the
+        // banner above the card, so the tap lands where the button used to be.
+        let destination = element("liveMap.destination")
+        for _ in 0..<2 where !destination.waitForExistence(timeout: 5) && element("recording.live_map.open").exists {
+            liveMapOpenButton().tap()
+        }
+        XCTAssertTrue(destination.waitForExistence(timeout: uiTimeout))
         XCTAssertTrue(element("liveMap.pause").waitForExistence(timeout: uiTimeout))
         XCTAssertTrue(element("liveMap.stop").exists)
         XCTAssertTrue(element("liveMap.speed").exists)
@@ -1513,7 +1545,7 @@ func reachableBack(in app: XCUIApplication) -> XCUIElement {
     return app.buttons.matching(
         NSPredicate(
             format: "identifier IN %@ OR label IN %@",
-            ["BackButton", "recording.paneTrip.back"],
+            ["BackButton", "recording.paneTrip.back", "tripDetail.back", "journalDetail.back"],
             ["Cancel", "Back"]
         )
     ).firstMatch
@@ -1724,8 +1756,13 @@ class JournalLargeUITestCase: MilehoundUITestCase {
         }
         XCTAssertTrue(row.waitForExistence(timeout: uiTimeout), file: file, line: line)
         row.tap()
+        let map = app.descendants(matching: .any)["journal.map"]
+        // The row's own tap can be dropped the same way.
+        for _ in 0..<2 where !map.waitForExistence(timeout: 5) && row.exists && row.isHittable {
+            row.tap()
+        }
         XCTAssertTrue(
-            app.descendants(matching: .any)["journal.map"].waitForExistence(timeout: uiTimeout),
+            map.waitForExistence(timeout: uiTimeout),
             "The MapKit travel map is on screen",
             file: file,
             line: line
@@ -1741,6 +1778,30 @@ final class JournalLargeUITests: JournalLargeUITestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         try XCTSkipIf(appRunsOnPad, "Phone sheet; the iPad corner card has JournalPadUITests")
+    }
+
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try super.tearDownWithError()
+    }
+
+    /// The glass back stays through a turn into landscape and still leaves the travel.
+    func testJournalBackSurvivesLandscapeAndLeaves() throws {
+        openLargeJournal()
+        XCTAssertTrue(reachableBack(in: app).waitForExistence(timeout: uiTimeout), "Back missing on travel detail")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        let back = reachableBack(in: app)
+        XCTAssertTrue(back.waitForExistence(timeout: uiTimeout), "Back missing after turning to landscape")
+        XCTAssertTrue(back.isHittable, "Back covered after turning to landscape")
+        assertBackNotParkedUnderTheBell(in: app, context: "travel detail landscape")
+
+        back.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)[journalRow].waitForExistence(timeout: uiTimeout),
+            "Back did not return to the travels list"
+        )
     }
 
     func testLargeJournalSheetDragsListsAndSelects() throws {

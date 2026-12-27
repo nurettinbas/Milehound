@@ -130,6 +130,7 @@ private struct YearRecapLayoutSnapshotPage: View {
         case .routes: routesPlaceholder
         case .forecast: hub("This month's forecast", identifier: "recap.section.forecast")
         case .recap: storyPlaceholder
+        case .explore, .records, .fuel: EmptyView()
         }
     }
 

@@ -6,10 +6,13 @@ struct TripOdometerSnapshot: Equatable, Sendable {
     var meters: Double
     var startedAt: Date
     var vehicleID: UUID?
+    /// Metres this trip had put on the odometer. Nil = decide from `startedAt` alone.
+    var countedMeters: Double?
 }
 
 /// Keeps `VehicleProfile.currentOdometerKm` equal to the last typed reading plus later trips.
-/// A trip counts only when it has a vehicle and started on or after that reading.
+/// A trip counts only when it has a vehicle. A trip already under way when the reading was typed
+/// counts from that moment on.
 enum VehicleOdometerService {
     static let readingRange = 0...2_000_000
 
@@ -38,32 +41,69 @@ enum VehicleOdometerService {
         try? context.save()
     }
 
-    static func tripAdded(_ trip: Trip, in context: ModelContext) {
-        guard let vehicle = vehicle(for: trip.vehicleID, in: context) else { return }
-        apply(meters: max(0, trip.distanceMeters), startedAt: trip.startedAt, to: vehicle)
+    static func snapshot(of trip: Trip, in context: ModelContext) -> TripOdometerSnapshot {
+        TripOdometerSnapshot(
+            meters: trip.distanceMeters,
+            startedAt: trip.startedAt,
+            vehicleID: trip.vehicleID,
+            countedMeters: vehicle(for: trip.vehicleID, in: context).map { countedMeters(of: trip, on: $0) }
+        )
     }
 
+    static func tripAdded(_ trip: Trip, in context: ModelContext) {
+        guard let vehicle = vehicle(for: trip.vehicleID, in: context) else { return }
+        apply(meters: countedMeters(of: trip, on: vehicle), to: vehicle)
+    }
+
+    /// The user deleted a trip that should not count. Automatic history cleanup must not call this:
+    /// the car still drove those kilometres.
     static func tripRemoved(_ trip: Trip, in context: ModelContext) {
         guard let vehicle = vehicle(for: trip.vehicleID, in: context) else { return }
-        apply(meters: -max(0, trip.distanceMeters), startedAt: trip.startedAt, to: vehicle)
+        apply(meters: -countedMeters(of: trip, on: vehicle), to: vehicle)
     }
 
     static func tripUpdated(_ trip: Trip, previous: TripOdometerSnapshot, in context: ModelContext) {
-        let sameVehicle = previous.vehicleID == trip.vehicleID
-        let sameStart = previous.startedAt == trip.startedAt
-        if sameVehicle && sameStart {
-            let delta = trip.distanceMeters - previous.meters
-            guard delta != 0, let vehicle = vehicle(for: trip.vehicleID, in: context) else { return }
-            apply(meters: delta, startedAt: trip.startedAt, to: vehicle)
+        let current = vehicle(for: trip.vehicleID, in: context)
+        let added = current.map { countedMeters(of: trip, on: $0) } ?? 0
+        guard let old = vehicle(for: previous.vehicleID, in: context) else {
+            if let current { apply(meters: added, to: current) }
             return
         }
-        if let vehicle = vehicle(for: previous.vehicleID, in: context) {
-            apply(meters: -max(0, previous.meters), startedAt: previous.startedAt, to: vehicle)
+        let removed = previous.countedMeters ?? {
+            guard let anchorAt = old.odometerAnchorAt, previous.startedAt >= anchorAt else { return 0 }
+            return max(0, previous.meters)
+        }()
+        if let current, current.id == old.id {
+            apply(meters: added - removed, to: current)
+            return
         }
-        tripAdded(trip, in: context)
+        apply(meters: -removed, to: old)
+        if let current { apply(meters: added, to: current) }
     }
 
-    /// Manual reading wins. Trips that started earlier are left out; later trips add on top.
+    /// Metres the given trips put on each vehicle. Read this before a merge deletes them.
+    static func countedMetersByVehicle(_ trips: [Trip], in context: ModelContext) -> [UUID: Double] {
+        var result: [UUID: Double] = [:]
+        for (vehicleID, group) in Dictionary(grouping: trips, by: \.vehicleID) {
+            guard let vehicleID, let vehicle = vehicle(for: vehicleID, in: context) else { continue }
+            result[vehicleID] = group.reduce(0) { $0 + countedMeters(of: $1, on: vehicle) }
+        }
+        return result
+    }
+
+    /// Swaps the merged legs' share for the merged trip's share. Not a full recompute: trips that
+    /// history cleanup already deleted would drop out of the sum.
+    static func tripsMerged(into merged: Trip, previouslyCounted: [UUID: Double], in context: ModelContext) {
+        var affected = Set(previouslyCounted.keys)
+        if let mergedVehicleID = merged.vehicleID { affected.insert(mergedVehicleID) }
+        for id in affected {
+            guard let vehicle = vehicle(for: id, in: context) else { continue }
+            let added = merged.vehicleID == id ? countedMeters(of: merged, on: vehicle) : 0
+            apply(meters: added - (previouslyCounted[id] ?? 0), to: vehicle)
+        }
+    }
+
+    /// Manual reading wins. Kilometres driven before it are left out; later ones add on top.
     static func setReading(km: Int, at date: Date = Date(), vehicle: VehicleProfile, in context: ModelContext) {
         guard readingRange.contains(km) else { return }
         vehicle.odometerAnchorKm = km
@@ -78,27 +118,48 @@ enum VehicleOdometerService {
         vehicle.currentOdometerKm = nil
     }
 
-    /// Full sum of this vehicle's trips. Used when the anchor changes or after a merge.
+    /// Full sum of this vehicle's finished trips. Used when the anchor changes.
+    /// A trip still recording is added once, when it is saved.
     static func recompute(_ vehicle: VehicleProfile, in context: ModelContext) {
-        guard let anchorAt = vehicle.odometerAnchorAt, vehicle.odometerAnchorKm != nil else {
+        guard vehicle.odometerAnchorAt != nil, vehicle.odometerAnchorKm != nil else {
             vehicle.odometerTripMetersSinceAnchor = nil
             return
         }
         let vehicleID = vehicle.id
         let trips = (try? context.fetch(FetchDescriptor<Trip>(
-            predicate: #Predicate { $0.vehicleID == vehicleID }
+            predicate: #Predicate { $0.vehicleID == vehicleID && $0.endedAt != nil }
         ))) ?? []
         var meters = 0.0
-        for trip in trips where trip.startedAt >= anchorAt {
-            meters += max(0, trip.distanceMeters)
+        for trip in trips {
+            meters += countedMeters(of: trip, on: vehicle)
         }
         vehicle.odometerTripMetersSinceAnchor = meters
         publish(vehicle)
     }
 
-    private static func apply(meters: Double, startedAt: Date, to vehicle: VehicleProfile) {
-        guard let anchorAt = vehicle.odometerAnchorAt, vehicle.odometerAnchorKm != nil else { return }
-        guard startedAt >= anchorAt else { return }
+    /// All of a trip that started after the reading, none of one that ended before it. For a trip
+    /// in between, the share of its GPS path driven after the reading.
+    private static func countedMeters(of trip: Trip, on vehicle: VehicleProfile) -> Double {
+        guard let anchorAt = vehicle.odometerAnchorAt, vehicle.odometerAnchorKm != nil else { return 0 }
+        let total = max(0, trip.distanceMeters)
+        if trip.startedAt >= anchorAt { return total }
+        if let endedAt = trip.endedAt, endedAt <= anchorAt { return 0 }
+        guard total > 0 else { return 0 }
+
+        let points = trip.sortedPoints
+        var path = 0.0
+        var pathAfterReading = 0.0
+        for (previous, point) in zip(points, points.dropFirst()) {
+            let step = point.location.distance(from: previous.location)
+            path += step
+            if previous.timestamp >= anchorAt { pathAfterReading += step }
+        }
+        guard path > 0 else { return 0 }
+        return total * pathAfterReading / path
+    }
+
+    private static func apply(meters: Double, to vehicle: VehicleProfile) {
+        guard vehicle.odometerAnchorAt != nil, vehicle.odometerAnchorKm != nil, meters != 0 else { return }
         let next = max(0, (vehicle.odometerTripMetersSinceAnchor ?? 0) + meters)
         vehicle.odometerTripMetersSinceAnchor = next
         publish(vehicle)

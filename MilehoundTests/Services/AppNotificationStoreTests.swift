@@ -132,6 +132,40 @@ final class AppNotificationStoreTests: XCTestCase {
         XCTAssertEqual(started.map { store.route(for: $0) }, .trip(tripID))
     }
 
+    @MainActor
+    func testOnlyASystemNotificationOpensTheTripInstantlyAndHoldsUpkeep() async {
+        let tabs = TabSelection.shared
+        let id = UUID()
+        defer {
+            TripOpenGate.shared.finish(id)
+            _ = tabs.consumePendingTripID()
+        }
+
+        NotificationRoute.trip(id).perform()
+        XCTAssertEqual(tabs.pendingTripID, id)
+        XCTAssertFalse(tabs.pendingTripOpensInstantly)
+        XCTAssertFalse(TripOpenGate.shared.isOpening)
+
+        NotificationRoute.trip(id).perform(fromSystem: true)
+        XCTAssertTrue(tabs.pendingTripOpensInstantly)
+        XCTAssertTrue(TripOpenGate.shared.isOpening)
+
+        TripOpenGate.shared.finish(UUID())
+        XCTAssertTrue(TripOpenGate.shared.isOpening, "another trip must not release the gate")
+        TripOpenGate.shared.finish(id)
+        XCTAssertFalse(TripOpenGate.shared.isOpening)
+        await TripOpenGate.shared.waitUntilSettled()
+    }
+
+    @MainActor
+    func testRoutedNotificationIsConsumedOnce() {
+        let session = LaunchIntroSession.shared
+        session.noteRoutedNotification("request")
+        XCTAssertFalse(session.consumeRoutedNotification("other"))
+        XCTAssertTrue(session.consumeRoutedNotification("request"))
+        XCTAssertFalse(session.consumeRoutedNotification("request"))
+    }
+
     func testNotificationRouteResolvesActions() {
         XCTAssertEqual(
             NotificationRoute.resolve(

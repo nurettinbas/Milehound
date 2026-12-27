@@ -28,40 +28,42 @@ struct PlacesSettingsView: View {
                         .font(.subheadline)
                         .glassSecondaryInk()
                         .glassRow(position: .last)
-                }
-
-                ForEach(Array(places.enumerated()), id: \.element.id) { index, place in
-                    NavigationLink {
-                        PlacePickerView(editingPlace: place)
-                            .sideColumnDetailBack()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: place.kind.systemImage)
-                                .font(.subheadline)
-                                .glassSecondaryInk()
-                                .frame(width: 18)
-                            Text(place.name)
-                                .font(.subheadline)
-                                .lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(place.kind.displayName)
-                                .font(.caption2)
-                                .glassSecondaryInk()
-                            GlassDisclosureChevron()
+                } else {
+                    BoundedListRegion(rowCount: places.count) {
+                        ForEach(Array(places.enumerated()), id: \.element.id) { index, place in
+                            NavigationLink {
+                                PlacePickerView(editingPlace: place)
+                                    .sideColumnDetailBack()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: place.kind.systemImage)
+                                        .font(.subheadline)
+                                        .glassSecondaryInk()
+                                        .frame(width: 18)
+                                    Text(place.name)
+                                        .font(.subheadline)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(place.kind.displayName)
+                                        .font(.caption2)
+                                        .glassSecondaryInk()
+                                    GlassDisclosureChevron()
+                                }
+                            }
+                            .glassHidesNavigationLinkIndicator()
+                            .glassBoundedRow(position: favoritePlacePosition(placeIndex: index), index: index)
+                            .listRowInsets(
+                                EdgeInsets(
+                                    top: 7,
+                                    leading: GlassTokens.listContentHorizontalInset,
+                                    bottom: 7,
+                                    trailing: GlassTokens.listContentHorizontalInset
+                                )
+                            )
+                            .confirmingDeleteSwipe {
+                                deletePlace(place)
+                            }
                         }
-                    }
-                    .glassHidesNavigationLinkIndicator()
-                    .glassRow(position: favoritePlacePosition(placeIndex: index))
-                    .listRowInsets(
-                        EdgeInsets(
-                            top: 7,
-                            leading: GlassTokens.listContentHorizontalInset,
-                            bottom: 7,
-                            trailing: GlassTokens.listContentHorizontalInset
-                        )
-                    )
-                    .confirmingDeleteSwipe {
-                        deletePlace(place)
                     }
                 }
             } header: {

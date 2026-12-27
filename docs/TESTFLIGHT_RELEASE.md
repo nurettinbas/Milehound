@@ -25,7 +25,7 @@
 1. Create a new app
 2. Include privacy manifest: `PrivacyInfo.xcprivacy`
 3. Location usage description: trip recording
-4. Screenshots: list, detail map, stats, recap, settings. A screenshot that shows the year recap poster or **Get your Recap** needs a caption or description line that says it appears every January (Guideline 2.3); the rest of the year the Recap tab shows awards, badges, routes, and the forecast only.
+4. Screenshots: list, detail map, stats, recap, settings. A screenshot that shows the year recap poster or **Get your Recap** needs a caption or description line that says it appears every January (Guideline 2.3); the rest of the year the Recap tab shows the year overview, badges, routes, and the forecast only.
 5. Privacy Policy URL: `https://github.com/nurettinbas/Milehound/blob/main/docs/PRIVACY.md` (the app opens `PRIVACY_TR.md`, the KVKK notice, when its language is Turkish)
 6. Support URL: `https://github.com/nurettinbas/Milehound/blob/main/docs/SUPPORT.md`
 7. App Privacy (nutrition label), aligned with `PrivacyInfo.xcprivacy` and `docs/PRIVACY.md`: **Data Not Collected**. Location, photos, and receipts stay on the device. A diagnostic report leaves only when the user sends Mail or the share sheet themselves, which is not app collection. Do not also declare Precise Location as collected.
@@ -97,7 +97,7 @@ Optional smoke:
 
 ## Premium Stats (V21)
 
-- [ ] **Year recap** — 1–7 January only: recap poster + Get your Recap + chapter rail first on the Recap tab (leading column on the open Duo, upright Duo, wide iPhone, and iPad), then year awards, badges, frequent-routes map, month cost forecast (pump fuel on its own line). January invitation overlay for 7 days. 8 January onward: no poster; the notification, the inbox row, and `milehound://stats/recap` still play last year's story. The last-trip widget with no trip opens the app, not the story.
+- [ ] **Year recap** — 1–7 January only: recap poster + Get your Recap + chapter rail first on the Recap tab (leading column on the open Duo, upright Duo, wide iPhone, and iPad), then the year overview, badges, frequent-routes map, month cost forecast (pump fuel on its own line). January invitation overlay for 7 days. 8 January onward: no poster; the notification, the inbox row, and `milehound://stats/recap` still play last year's story. The last-trip widget with no trip opens the app, not the story.
 - [ ] **Year recap share** — story Share circle exports the visible 9:16 JPEG; Instagram Stories opens the page image; WhatsApp / Messages keep the page title caption
 - [ ] **Badge share** — unlocked gallery chip is a compact palette-tint Share control; the sheet gets a 9:16 medal JPEG (icon + glass card + Milehound mark), not title text; Instagram Stories gets the image without caption text
 - [ ] **Widgets** — goal ring, last trip, cost summary; Last Trip route preview toggle under Settings → Privacy

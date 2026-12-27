@@ -18,6 +18,8 @@ struct VehicleEditorDraft: Equatable {
     var wantsDefault: Bool
     /// Digits only. Empty clears the reading.
     var odometerKmText: String
+    /// The vehicle's reading this draft last saw. Same text = the user did not type a new one.
+    private(set) var syncedOdometerKmText: String
     /// Litres, fuel vehicles only. Empty clears it.
     var tankCapacityText: String
     var photoEdit: VehiclePhotoEdit
@@ -31,7 +33,9 @@ struct VehicleEditorDraft: Equatable {
         chargePricePerKWh = vehicle.chargePricePerKWh
         iconName = vehicle.iconName
         wantsDefault = vehicle.isDefault
-        odometerKmText = vehicle.currentOdometerKm.map(String.init) ?? ""
+        let odometer = vehicle.currentOdometerKm.map(String.init) ?? ""
+        odometerKmText = odometer
+        syncedOdometerKmText = odometer
         tankCapacityText = vehicle.fuelTankCapacityLitres.map(VehicleExpenseEditorDraft.volumeText) ?? ""
         photoEdit = .unchanged
         existingPhotoFileName = vehicle.photoFileName
@@ -44,6 +48,13 @@ struct VehicleEditorDraft: Equatable {
     var odometerInputIsValid: Bool {
         let trimmed = odometerKmText.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty || VehicleOdometerService.parseReading(trimmed) != nil
+    }
+
+    /// A trip moved the odometer while the form was open: show the new value unless the user typed one.
+    mutating func syncOdometer(_ km: Int?) {
+        let latest = km.map(String.init) ?? ""
+        if odometerKmText == syncedOdometerKmText { odometerKmText = latest }
+        syncedOdometerKmText = latest
     }
 
     static let tankCapacityRange = 5.0...300.0
@@ -112,6 +123,8 @@ struct VehicleEditorDraft: Equatable {
     }
 
     private func applyOdometer(to vehicle: VehicleProfile, in context: ModelContext) throws {
+        // Untouched field: a stale number must not overwrite kilometres added by a trip meanwhile.
+        guard odometerKmText != syncedOdometerKmText else { return }
         let trimmed = odometerKmText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             if vehicle.odometerAnchorKm != nil || vehicle.currentOdometerKm != nil {

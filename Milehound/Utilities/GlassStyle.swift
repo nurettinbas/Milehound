@@ -1536,11 +1536,16 @@ private struct GlassNavigationBarEdgeHider: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: Controller, context: Context) {
-        uiViewController.apply()
+        // Appearance only. Walking the map tree on every SwiftUI update (route reveal,
+        // camera) grows memory and can jetsam the app when Back tears the page down.
+        uiViewController.applyTransparentBarAppearance()
     }
 
     final class Controller: UIViewController {
         private var edgePassCount = 0
+        /// A turn lays the page out again and MapKit rebuilds its scroll view, so the
+        /// pass budget restarts whenever the page changes size.
+        private var lastLaidOutSize: CGSize = .zero
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -1569,6 +1574,19 @@ private struct GlassNavigationBarEdgeHider: UIViewControllerRepresentable {
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
+            // The representable's own view is often zero-sized. Watch the window, and
+            // ignore small changes so a layout pass cannot restart the walk forever.
+            let size = view.window?.bounds.size ?? .zero
+            if size.width > 1, size.height > 1,
+               abs(size.width - lastLaidOutSize.width) > 1
+                || abs(size.height - lastLaidOutSize.height) > 1 {
+                lastLaidOutSize = size
+                edgePassCount = 0
+                applyTransparentBarAppearance()
+            }
+            // The wash is re-cleared on every layout while the map is up. iOS puts the
+            // bar background back after a turn, and a 12-pass budget ended before that.
+            MapHeaderPlateClear.apply(from: navigationController)
             guard edgePassCount < 12 else { return }
             edgePassCount += 1
             hideScrollEdgeEffects()
@@ -1577,9 +1595,10 @@ private struct GlassNavigationBarEdgeHider: UIViewControllerRepresentable {
         func apply() {
             applyTransparentBarAppearance()
             hideScrollEdgeEffects()
+            MapHeaderPlateClear.apply(from: navigationController)
         }
 
-        private func applyTransparentBarAppearance() {
+        func applyTransparentBarAppearance() {
             let appearance = UINavigationBarAppearance()
             appearance.configureWithTransparentBackground()
             appearance.shadowColor = .clear
@@ -1591,6 +1610,12 @@ private struct GlassNavigationBarEdgeHider: UIViewControllerRepresentable {
                 item.scrollEdgeAppearance = appearance
                 item.compactAppearance = appearance
                 item.compactScrollEdgeAppearance = appearance
+            }
+            // Landscape uses the bar's compact appearances. Those are usually already
+            // set, so a nil check never replaced them and the band stayed on the map.
+            if let bar = navigationController?.navigationBar {
+                bar.compactAppearance = appearance
+                bar.compactScrollEdgeAppearance = appearance
             }
         }
 
@@ -1620,6 +1645,119 @@ private struct GlassNavigationBarEdgeHider: UIViewControllerRepresentable {
                 hideScrollEdgeEffects(in: subview)
             }
         }
+    }
+}
+
+/// Landscape paints a full-width blur behind Trip and Travel buttons. The buttons
+/// draw their own glass, so only that wide wash is cleared, and only while the map
+/// detail is on screen. Start, merge, and the bell on the Trips list stay untouched.
+/// `_UIBarBackground` is faded only on the map detail. On the Trips list that layer holds the buttons.
+@MainActor
+enum MapHeaderPlateClear {
+    private static let faded = NSHashTable<UIView>.weakObjects()
+
+    static func apply(from navigationController: UINavigationController?) {
+        guard SideColumnChromeState.shared.mapDetailBareHeader else { return }
+        guard let navigationController else { return }
+        let bar = navigationController.navigationBar
+        let windowWidth = bar.window?.bounds.width ?? bar.bounds.width
+        guard windowWidth > 1 else { return }
+        UIView.performWithoutAnimation {
+            clear(in: bar, windowWidth: windowWidth)
+            scanTopOverlays(in: navigationController.view, windowWidth: windowWidth, depth: 0)
+        }
+    }
+
+    static func applyToKeyWindow() {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        guard let root = windows.first(where: \.isKeyWindow)?.rootViewController
+                ?? windows.first?.rootViewController else { return }
+        apply(from: visibleNavigationController(from: root))
+    }
+
+    private static func visibleNavigationController(from controller: UIViewController) -> UINavigationController? {
+        if let presented = controller.presentedViewController {
+            return visibleNavigationController(from: presented)
+        }
+        if let nav = controller as? UINavigationController {
+            if let visible = nav.visibleViewController, visible !== nav {
+                return visibleNavigationController(from: visible) ?? nav
+            }
+            return nav
+        }
+        if let tab = controller as? UITabBarController, let selected = tab.selectedViewController {
+            return visibleNavigationController(from: selected)
+        }
+        for child in controller.children {
+            if let found = visibleNavigationController(from: child) { return found }
+        }
+        return controller.navigationController
+    }
+
+    static func restore() {
+        UIView.performWithoutAnimation {
+            for view in faded.allObjects {
+                view.alpha = 1
+            }
+            faded.removeAllObjects()
+        }
+    }
+
+    private static func scanTopOverlays(in view: UIView, windowWidth: CGFloat, depth: Int) {
+        guard depth < 5 else { return }
+        let name = String(describing: type(of: view))
+        if name.contains("Map") { return }
+        for subview in view.subviews {
+            let frame = subview.window == nil ? subview.frame : subview.convert(subview.bounds, to: nil)
+            guard frame.minY < 160 else { continue }
+            // The landscape split map is about half the window. A 55% cutoff missed
+            // that pane's header wash and left the blur on the map.
+            if frame.height > 0, frame.height < 180, frame.width > windowWidth * 0.38 {
+                clear(in: subview, windowWidth: windowWidth)
+            } else if frame.height >= 180 {
+                scanTopOverlays(in: subview, windowWidth: windowWidth, depth: depth + 1)
+            }
+        }
+    }
+
+    private static func clear(in view: UIView, windowWidth: CGFloat) {
+        let frame = view.window == nil ? view.frame : view.convert(view.bounds, to: nil)
+        let wide = frame.width > windowWidth * 0.38
+        let name = String(describing: type(of: view))
+        let plate = view is UIVisualEffectView
+            || name.contains("BarBackground")
+            || name.contains("ScrollEdge")
+            || name.contains("Backdrop")
+        if wide, plate, frame.height > 0, frame.height < 180 {
+            view.backgroundColor = .clear
+            view.isOpaque = false
+            if let effect = view as? UIVisualEffectView {
+                effect.effect = nil
+            }
+            // On Trip and Travel the buttons sit in their own platters, beside
+            // `_UIBarBackground`. That full-width wash is the landscape header band.
+            // The Trips list is not cleared: there the same layer holds Start, merge, and the bell.
+            if name.contains("BarBackground") || !containsButton(view) {
+                view.alpha = 0
+                faded.add(view)
+            }
+        }
+        for subview in view.subviews {
+            clear(in: subview, windowWidth: windowWidth)
+        }
+    }
+
+    private static func containsButton(_ view: UIView) -> Bool {
+        if view is UIControl { return true }
+        if view.accessibilityTraits.contains(.button) { return true }
+        let name = String(describing: type(of: view))
+        if name.contains("Button") { return true }
+        for subview in view.subviews where containsButton(subview) {
+            return true
+        }
+        return false
     }
 }
 
@@ -1681,6 +1819,8 @@ private struct GlassMapEdgeEffectProbe: UIViewRepresentable {
             hideEdges()
             DispatchQueue.main.async { [weak self] in self?.hideEdges() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.hideEdges() }
+            // After a turn MapKit rebuilds its scroll view once the rotation animation ends.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.hideEdges() }
         }
 
         private func hideEdges() {
@@ -1688,6 +1828,18 @@ private struct GlassMapEdgeEffectProbe: UIViewRepresentable {
             UIView.performWithoutAnimation {
                 Self.hideTopEdge(in: root)
             }
+            MapHeaderPlateClear.apply(from: navigationController)
+        }
+
+        private var navigationController: UINavigationController? {
+            var responder: UIResponder? = self
+            while let next = responder?.next {
+                if let controller = next as? UIViewController {
+                    return controller.navigationController
+                }
+                responder = next
+            }
+            return nil
         }
 
         private var navigationRoot: UIView? {
@@ -1922,7 +2074,7 @@ extension View {
         tint(.red)
     }
 
-    private func rowInsets(for position: GlassRowPosition) -> EdgeInsets {
+    fileprivate func rowInsets(for position: GlassRowPosition) -> EdgeInsets {
         let horizontal = GlassTokens.listContentHorizontalInset
         switch position {
         case .only:
@@ -3149,5 +3301,139 @@ extension View {
     /// One-shot "new" spotlight. Pass the moment it should start; nil renders nothing.
     func spotlightHighlight(startedAt: Date?, tint: Color, cornerRadius: CGFloat) -> some View {
         modifier(SpotlightHighlight(startedAt: startedAt, tint: tint, cornerRadius: cornerRadius))
+    }
+}
+
+// MARK: - Bounded list region
+
+/// Shared cap for short lists that sit among other sections (vehicle care, favorites,
+/// categories, saved vehicles). Longer lists scroll inside their own window.
+enum BoundedListRegionMetrics {
+    static let visibleRows = 5
+    /// Used until a row reports its real height.
+    static let estimatedRowHeight: CGFloat = 60
+}
+
+private struct BoundedListRowHeightReporterKey: EnvironmentKey {
+    nonisolated(unsafe) static let defaultValue: (@MainActor (Int, CGFloat) -> Void)? = nil
+}
+
+private extension EnvironmentValues {
+    var boundedListRowHeightReporter: (@MainActor (Int, CGFloat) -> Void)? {
+        get { self[BoundedListRowHeightReporterKey.self] }
+        set { self[BoundedListRowHeightReporterKey.self] = newValue }
+    }
+}
+
+/// A fixed-height window placed as one row of a grouped list. It shows at most
+/// `visibleRows` rows; the rest scroll inside it. It hosts its own plain `List`, so
+/// row swipe actions and navigation links keep working. Rows inside must use
+/// `glassBoundedRow(position:index:)` so the window can size itself to real row heights.
+/// A list that fits stays its natural height and does not scroll.
+struct BoundedListRegion<Content: View>: View {
+    let rowCount: Int
+    /// Rounds the window's bottom corners while rows are cut off. Off when another row
+    /// of the same card follows the window (the categories add field).
+    var closesCard = true
+    /// Rounds the top corners too, for a window that is the whole card (no add row above).
+    var opensCard = false
+    var visibleRows = BoundedListRegionMetrics.visibleRows
+    let content: () -> Content
+
+    @State private var rowHeights: [Int: CGFloat] = [:]
+
+    init(
+        rowCount: Int,
+        closesCard: Bool = true,
+        opensCard: Bool = false,
+        visibleRows: Int = BoundedListRegionMetrics.visibleRows,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.rowCount = rowCount
+        self.closesCard = closesCard
+        self.opensCard = opensCard
+        self.visibleRows = visibleRows
+        self.content = content
+    }
+
+    private var overflows: Bool { rowCount > visibleRows }
+
+    private var windowHeight: CGFloat {
+        let shown = min(rowCount, visibleRows)
+        return (0..<shown).reduce(0) { total, index in
+            total + (rowHeights[index] ?? BoundedListRegionMetrics.estimatedRowHeight)
+        }
+    }
+
+    var body: some View {
+        List {
+            content()
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.vertical, 0, for: .scrollContent)
+        .environment(\.boundedListRowHeightReporter) { index, height in
+            guard height > 0, abs((rowHeights[index] ?? 0) - height) > 0.5 else { return }
+            rowHeights[index] = height
+        }
+        .scrollDisabled(!overflows)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicatorsFlash(trigger: rowCount)
+        .frame(height: windowHeight)
+        .mask {
+            // Cut-off rows keep the card's rounded corners. Only the corner strips are inset,
+            // so swipe actions still reach the row edge elsewhere.
+            VStack(spacing: 0) {
+                if overflows && opensCard {
+                    cornerStrip(top: true)
+                }
+                Rectangle()
+                if overflows && closesCard {
+                    cornerStrip(top: false)
+                }
+            }
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private func cornerStrip(top: Bool) -> some View {
+        let radius = GlassTokens.cardRadius
+        return UnevenRoundedRectangle(
+            topLeadingRadius: top ? radius : 0,
+            bottomLeadingRadius: top ? 0 : radius,
+            bottomTrailingRadius: top ? 0 : radius,
+            topTrailingRadius: top ? radius : 0,
+            style: .continuous
+        )
+        .frame(height: radius)
+        .padding(.horizontal, GlassTokens.panelHorizontalInset)
+    }
+}
+
+extension View {
+    /// `glassRow` for a row inside `BoundedListRegion`. Reports the full cell height
+    /// (insets included) so the window shows whole rows.
+    func glassBoundedRow(position: GlassRowPosition, index: Int) -> some View {
+        modifier(GlassBoundedRowModifier(position: position, index: index))
+    }
+}
+
+private struct GlassBoundedRowModifier: ViewModifier {
+    let position: GlassRowPosition
+    let index: Int
+    @Environment(\.boundedListRowHeightReporter) private var report
+
+    func body(content: Content) -> some View {
+        content
+            .listRowInsets(content.rowInsets(for: position))
+            .listRowSeparator(.hidden)
+            .listRowBackground(
+                GlassSectionRowBackground(position: position)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        report?(index, height)
+                    }
+            )
     }
 }

@@ -163,6 +163,14 @@ struct TripListView: View {
         tripGroups = TripDateGrouping.groupedSections(from: loadedTrips)
     }
 
+    private func refreshAfterForeground() {
+        reloadTrips()
+        reloadJournals()
+        refreshOrphans()
+        refreshListAggregates()
+        notificationStore.reload()
+    }
+
     /// Tab return after the first load. Same-day visits do not touch the store.
     private func handleTripListAppear() {
         if searchText != debouncedSearchText {
@@ -175,6 +183,20 @@ struct TripListView: View {
             consumeTripSearchDeepLink()
             return
         }
+        // A notification's trip goes first. The list is behind it, so its load waits.
+        consumeTripDeepLink()
+        if TripOpenGate.shared.isOpening, !tabSelection.tripsPath.isEmpty {
+            Task { @MainActor in
+                await TripOpenGate.shared.waitUntilSettled()
+                loadLibraryIfNeeded()
+            }
+            return
+        }
+        loadLibraryIfNeeded()
+    }
+
+    private func loadLibraryIfNeeded() {
+        guard !didInitialLoad else { return }
         didInitialLoad = true
         refreshOrphans()
         refreshListAggregates()
@@ -183,7 +205,6 @@ struct TripListView: View {
         careSummary.refresh(in: modelContext)
         notificationStore.reload()
         beginColdOpenIfNeeded(onlyIfRecentlyStarted: true)
-        consumeTripDeepLink()
         consumeTripSearchDeepLink()
     }
 
@@ -227,6 +248,7 @@ struct TripListView: View {
     }
 
     private func consumeTripDeepLink() {
+        let instantly = tabSelection.pendingTripOpensInstantly
         guard let id = tabSelection.consumePendingTripID() else { return }
         let resolution = TripDeepLinkResolver.resolve(
             tripID: id,
@@ -239,12 +261,14 @@ struct TripListView: View {
         )
         switch resolution {
         case .finished(let trip):
-            tabSelection.showFinishedTrip(trip)
+            tabSelection.showFinishedTrip(trip, instantly: instantly)
         case .recording:
+            TripOpenGate.shared.finish(id)
             tabSelection.focusRecordingCard()
         case .unfinished:
-            break
+            TripOpenGate.shared.finish(id)
         case .missing:
+            TripOpenGate.shared.finish(id)
             ToastPresenter.shared.show(.tripNotFound)
         }
     }
@@ -682,9 +706,10 @@ struct TripListView: View {
 
     /// The bell has to share this page's single trailing item. A second trailing
     /// item becomes the circle beside the side tab, and a turn leaves it empty.
-    /// Standalone trip detail draws its own bar; the shell bell stays there.
+    /// Trip detail draws the bell in its own capsule. The shell must not add another
+    /// after a turn puts the root toolbar back on the bar.
     private var pageOwnsTrailingBell: Bool {
-        guard !showsStandaloneTripDetail else { return false }
+        if showsStandaloneTripDetail || sideColumnChrome.tripDetailOwnsBell { return true }
         if isMergeMode { return true }
         if showsLibrarySplit { return !splitCapsuleOwnsTrailing }
         return false
@@ -781,13 +806,12 @@ struct TripListView: View {
                     .toolbar {
                         if !sideColumnChrome.parksDetailBack(layout: layout) {
                             ToolbarItem(placement: .topBarLeading) {
-                                Button {
+                                GlassToolbarBackButton {
                                     paneTripID = nil
-                                } label: {
-                                    GlassToolbarSymbol(systemName: "chevron.backward")
                                 }
-                                .accessibilityLabel(L10n.cancel)
+                                .accessibilityIdentifier("tripDetail.back")
                             }
+                            .hideSharedToolbarBackgroundIfAvailable()
                         }
                     }
             } else if showsRecordingBook {
@@ -904,6 +928,8 @@ struct TripListView: View {
             }
             .onChange(of: tabSelection.tripsPath.count) { _, count in
                 DevLog.shared.log(.tripDetail, "tripsPath count=\(count)")
+                // Back from a notification's trip before the held-back load ran.
+                if count == 0 { loadLibraryIfNeeded() }
             }
             .toolbar { tripListBar(scrollProxy: scrollProxy) }
             .sheet(item: $journalEditor) { draft in
@@ -954,11 +980,16 @@ struct TripListView: View {
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active, didInitialLoad else { return }
                 guard !DeleteConfirmPresenter.shared.isProgressVisible else { return }
-                reloadTrips()
-                reloadJournals()
-                refreshOrphans()
-                refreshListAggregates()
-                notificationStore.reload()
+                guard TripOpenGate.shared.isOpening else {
+                    refreshAfterForeground()
+                    return
+                }
+                // The list is behind the trip a notification is opening.
+                Task { @MainActor in
+                    await TripOpenGate.shared.waitUntilSettled()
+                    guard !DeleteConfirmPresenter.shared.isProgressVisible else { return }
+                    refreshAfterForeground()
+                }
             }
             .onChange(of: tabSelection.wideBookTrailingToken) { _, _ in
                 performWideBookTrailing()

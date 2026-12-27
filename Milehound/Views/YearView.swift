@@ -11,12 +11,21 @@ enum RecapSection: String, CaseIterable, Hashable, Identifiable {
     case routes
     case forecast
     case recap
+    case explore
+    case records
+    case fuel
 
     var id: String { rawValue }
 
     /// The story leads the tab during the January window; the rest of the year it is not drawn.
     static func order(storyHubVisible: Bool) -> [RecapSection] {
         storyHubVisible ? [.recap, .awards, .badges, .routes, .forecast] : [.awards, .badges, .routes, .forecast]
+    }
+
+    /// Every card in screen order, insight cards included. Drives the sticky tracker and the entrance.
+    static func screenOrder(storyHubVisible: Bool) -> [RecapSection] {
+        let cards: [RecapSection] = [.awards, .explore, .badges, .records, .routes, .fuel, .forecast]
+        return storyHubVisible ? [.recap] + cards : cards
     }
 
     var title: String {
@@ -26,7 +35,32 @@ enum RecapSection: String, CaseIterable, Hashable, Identifiable {
         case .routes: L10n.string("premium.routes.title")
         case .forecast: L10n.string("premium.forecast.title")
         case .recap: L10n.tabYear
+        case .explore: L10n.string("recap.explore.title")
+        case .records: L10n.string("recap.records.title")
+        case .fuel: L10n.string("recap.fuel.title")
         }
+    }
+}
+
+/// Last Recap data seen this launch. A return to the tab paints real cards on the first frame
+/// (stale-while-revalidate) instead of skeletons, with a shorter entrance.
+@MainActor
+enum RecapTabSessionCache {
+    static var hasEntered = false
+    static var achievements: [AchievementDisplay]?
+    static var routeAggregates: [FrequentRouteAggregate]?
+    static var forecast: MonthCostForecast?
+    static var yearAwards: [Int: StatsYearAwardsSnapshot] = [:]
+    static var insights: [Int: RecapInsightsSnapshot] = [:]
+
+    /// Year totals for the first card, built off the main actor soon after launch, so the first
+    /// visit opens with numbers instead of an empty tab. The visit itself still refreshes them.
+    static func prewarm(container: ModelContainer) async {
+        let year = Calendar.current.component(.year, from: Date())
+        guard RecapInsightReveal.playsMotion, yearAwards[year] == nil else { return }
+        let built = await StatsYearAwardsLoader(modelContainer: container)
+            .snapshot(for: StatsYearAwardsRequest(storeVersion: 0, year: year))
+        if yearAwards[year] == nil { yearAwards[year] = built }
     }
 }
 
@@ -66,6 +100,17 @@ struct YearView: View {
     @State private var badgeScrollRequest = 0
     @State private var storyHubVisible: Bool
     @State private var recapSectionTracker: StickySectionTracker<RecapSection>
+    @State private var premiumLoaded: Bool
+    @State private var insightsLoader: RecapInsightsLoader?
+    @State private var insights: RecapInsightsSnapshot?
+    @State private var insightFrames: [RecapCardExpandKind: CGRect] = [:]
+    @State private var showExplore = false
+    @State private var showRecords = false
+    @State private var showFuel = false
+    /// Cards the opening sequence has reached so far.
+    @State private var entranceStep = 0
+    @State private var entranceStyle: RecapEntranceStyle
+    @State private var entranceMemory = RecapEntranceMemory()
 
     /// Decided before the first frame: a hub inserted above the anchored awards card would sit off-screen.
     init() {
@@ -73,7 +118,20 @@ struct YearView: View {
             YearRecapCache.load(year: RecapYearPolicy.displayYear())?.hasData == true
         }
         _storyHubVisible = State(initialValue: visible)
-        _recapSectionTracker = State(initialValue: StickySectionTracker(order: RecapSection.order(storyHubVisible: visible)))
+        _recapSectionTracker = State(initialValue: StickySectionTracker(order: RecapSection.screenOrder(storyHubVisible: visible)))
+        // Seed from this launch's last visit so the first frame already has the cards.
+        let year = Calendar.current.component(.year, from: Date())
+        let cache = RecapTabSessionCache.self
+        _achievements = State(initialValue: cache.achievements ?? [])
+        _routeAggregates = State(initialValue: cache.routeAggregates ?? [])
+        _forecast = State(initialValue: cache.forecast ?? .empty)
+        _premiumLoaded = State(initialValue: cache.forecast != nil)
+        _yearAwards = State(initialValue: cache.yearAwards[year])
+        _insights = State(initialValue: cache.insights[year])
+        let still = !RecapInsightReveal.playsMotion
+            || UIAccessibility.isReduceMotionEnabled
+            || UIAccessibility.isVoiceOverRunning
+        _entranceStyle = State(initialValue: still ? .none : (cache.hasEntered ? .quick : .full))
     }
 
     var body: some View {
@@ -120,6 +178,12 @@ struct YearView: View {
             .onPreferenceChange(StatsForecastCardGlobalFrameKey.self) { frame in
                 forecastCardFrame = frame
                 expandModel.forecastAnchor = frame
+            }
+            .onPreferenceChange(RecapInsightCardFrameKey.self) { frames in
+                insightFrames = frames
+                expandModel.exploreAnchor = frames[.explore] ?? .zero
+                expandModel.recordsAnchor = frames[.records] ?? .zero
+                expandModel.fuelAnchor = frames[.fuel] ?? .zero
             }
             .onChange(of: settings.fuelCurrency) { _, currency in
                 expandModel.currencyCode = currency.rawValue
@@ -179,22 +243,40 @@ struct YearView: View {
                                 contentInset: StatsCardTokens.contentInset
                             )
                     }
+                    wideRecapCard(.explore) {
+                        exploreSlot
+                            .glassCard(cornerRadius: StatsCardTokens.radius, contentInset: 0)
+                    }
                     wideRecapCard(.badges) {
-                        badgesCard
+                        badgesSlot
+                            .glassCard(
+                                cornerRadius: StatsCardTokens.radius,
+                                contentInset: StatsCardTokens.contentInset
+                            )
+                    }
+                    wideRecapCard(.records) {
+                        recordsSlot
                             .glassCard(
                                 cornerRadius: StatsCardTokens.radius,
                                 contentInset: StatsCardTokens.contentInset
                             )
                     }
                     wideRecapCard(.routes) {
-                        routesCard
+                        routesSlot
+                            .glassCard(
+                                cornerRadius: StatsCardTokens.radius,
+                                contentInset: StatsCardTokens.contentInset
+                            )
+                    }
+                    wideRecapCard(.fuel) {
+                        fuelSlot
                             .glassCard(
                                 cornerRadius: StatsCardTokens.radius,
                                 contentInset: StatsCardTokens.contentInset
                             )
                     }
                     wideRecapCard(.forecast) {
-                        forecastCard
+                        forecastSlot
                             .glassCard(cornerRadius: StatsCardTokens.radius, contentInset: 0)
                     }
                 }
@@ -212,20 +294,12 @@ struct YearView: View {
                         recapPinnedSection(.awards, title: RecapSection.awards.title) {
                             yearAwardsCard
                         }
-                        recapPinnedSection(.badges, title: RecapSection.badges.title, trailing: { badgesExpandButton }) {
-                            badgesCard
-                        }
-                        recapPinnedSection(.routes, title: RecapSection.routes.title, trailing: { routesExpandButton }) {
-                            routesCard
-                        }
-                        recapPinnedSection(
-                            .forecast,
-                            title: RecapSection.forecast.title,
-                            contentInset: 0,
-                            trailing: { forecastExpandButton }
-                        ) {
-                            forecastCard
-                        }
+                        exploreSection
+                        badgesSection
+                        recordsSection
+                        routesSection
+                        fuelSection
+                        forecastSection
                     }
                 }
                 .scrollTargetLayout()
@@ -287,6 +361,7 @@ struct YearView: View {
             trailing: trailing,
             content: content
         )
+        .modifier(entrance(for: section))
         .id(section)
     }
 
@@ -300,8 +375,164 @@ struct YearView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         content()
+            .modifier(entrance(for: section))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("recap.section.\(section.rawValue)")
+    }
+
+    // MARK: Card slots (skeleton until the first build lands)
+
+    private func entrance(for section: RecapSection) -> RecapCardEntrance {
+        let index = RecapSection.screenOrder(storyHubVisible: storyHubVisible).firstIndex(of: section) ?? 0
+        return RecapCardEntrance(
+            id: section.rawValue,
+            isReached: entranceStep > index,
+            style: entranceStyle,
+            memory: entranceMemory
+        )
+    }
+
+    @ViewBuilder
+    private var badgesSlot: some View {
+        if premiumLoaded {
+            badgesCard.transition(.opacity)
+        } else {
+            RecapCardSkeleton(height: 120, showsTitle: pairsWideCards)
+        }
+    }
+
+    @ViewBuilder
+    private var routesSlot: some View {
+        if premiumLoaded {
+            routesCard.transition(.opacity)
+        } else {
+            RecapCardSkeleton(height: 120, showsTitle: pairsWideCards)
+        }
+    }
+
+    @ViewBuilder
+    private var forecastSlot: some View {
+        if premiumLoaded {
+            forecastCard.transition(.opacity)
+        } else {
+            RecapCardSkeleton(showsTitle: pairsWideCards)
+        }
+    }
+
+    @ViewBuilder
+    private var exploreSlot: some View {
+        if let insights {
+            RecapExploreCard(
+                summary: insights.explore,
+                year: insights.year,
+                isExpanded: showExplore,
+                showsTitle: pairsWideCards,
+                showsExpandControl: pairsWideCards,
+                onOpen: openExplore
+            )
+            .glassMorphPanelSource(isHidden: showExplore)
+            .recapInsightCardFrame(.explore)
+            .transition(.opacity)
+        } else {
+            RecapCardSkeleton(height: RecapInsightMetrics.explorePosterHeight, showsTitle: pairsWideCards)
+        }
+    }
+
+    @ViewBuilder
+    private var recordsSlot: some View {
+        if let insights {
+            RecapRecordsCard(
+                records: insights.records,
+                isExpanded: showRecords,
+                showsTitle: pairsWideCards,
+                showsExpandControl: pairsWideCards,
+                onOpen: openRecords
+            )
+            .glassMorphPanelSource(isHidden: showRecords)
+            .recapInsightCardFrame(.records)
+            .transition(.opacity)
+        } else {
+            RecapCardSkeleton(height: 112, showsTitle: pairsWideCards)
+        }
+    }
+
+    @ViewBuilder
+    private var fuelSlot: some View {
+        if let insights {
+            RecapFuelCard(
+                summary: insights.fuel,
+                currencyCode: settings.fuelCurrency.rawValue,
+                year: insights.year,
+                isExpanded: showFuel,
+                showsTitle: pairsWideCards,
+                showsExpandControl: pairsWideCards,
+                onOpen: openFuel
+            )
+            .glassMorphPanelSource(isHidden: showFuel)
+            .recapInsightCardFrame(.fuel)
+            .transition(.opacity)
+        } else {
+            RecapCardSkeleton(height: 112, showsTitle: pairsWideCards)
+        }
+    }
+
+    private var exploreSection: some View {
+        recapPinnedSection(
+            .explore,
+            title: RecapSection.explore.title,
+            contentInset: 0,
+            trailing: { insightExpandButton("recap.insight.explore.expand", hidden: showExplore || insights == nil, action: openExplore) }
+        ) {
+            exploreSlot
+        }
+    }
+
+    private var badgesSection: some View {
+        recapPinnedSection(.badges, title: RecapSection.badges.title, trailing: { badgesExpandButton }) {
+            badgesSlot
+        }
+    }
+
+    private var recordsSection: some View {
+        recapPinnedSection(
+            .records,
+            title: RecapSection.records.title,
+            trailing: { insightExpandButton("recap.insight.records.expand", hidden: showRecords || insights == nil, action: openRecords) }
+        ) {
+            recordsSlot
+        }
+    }
+
+    private var routesSection: some View {
+        recapPinnedSection(.routes, title: RecapSection.routes.title, trailing: { routesExpandButton }) {
+            routesSlot
+        }
+    }
+
+    private var fuelSection: some View {
+        recapPinnedSection(
+            .fuel,
+            title: RecapSection.fuel.title,
+            trailing: { insightExpandButton("recap.insight.fuel.expand", hidden: showFuel || insights == nil, action: openFuel) }
+        ) {
+            fuelSlot
+        }
+    }
+
+    private var forecastSection: some View {
+        recapPinnedSection(
+            .forecast,
+            title: RecapSection.forecast.title,
+            contentInset: 0,
+            trailing: { forecastExpandButton }
+        ) {
+            forecastSlot
+        }
+    }
+
+    private func insightExpandButton(_ identifier: String, hidden: Bool, action: @escaping () -> Void) -> some View {
+        recapCornerExpandButton(identifier: identifier, hidden: hidden, action: action)
+            .accessibilityHidden(true)
     }
 
     private var recapStorySection: some View {
@@ -322,40 +553,27 @@ struct YearView: View {
                 recapPinnedSection(.awards, title: RecapSection.awards.title) {
                     yearAwardsCard
                 }
-                recapPinnedSection(.routes, title: RecapSection.routes.title, trailing: { routesExpandButton }) {
-                    routesCard
-                }
+                exploreSection
+                routesSection
+                fuelSection
             }
             .frame(maxWidth: .infinity, alignment: .top)
             VStack(spacing: 12) {
-                recapPinnedSection(.badges, title: RecapSection.badges.title, trailing: { badgesExpandButton }) {
-                    badgesCard
-                }
-                recapPinnedSection(
-                    .forecast,
-                    title: RecapSection.forecast.title,
-                    contentInset: 0,
-                    trailing: { forecastExpandButton }
-                ) {
-                    forecastCard
-                }
+                badgesSection
+                recordsSection
+                forecastSection
             }
             .frame(maxWidth: .infinity, alignment: .top)
         }
     }
 
     private var yearAwardsCard: some View {
-        StatsYearAwardsCard(
+        RecapYearOverviewCard(
             snapshot: yearAwards,
-            medals: yearAwardsMedals,
+            currencyCode: settings.fuelCurrency.rawValue,
             years: awardsYears,
             selectedYear: $selectedAwardsYear,
-            reduceMotion: reduceMotion,
-            showsYearPicker: true,
-            showsSectionTitle: pairsWideCards,
-            onAppear: {
-                scheduleYearAwardsRefresh(delayMilliseconds: 0)
-            }
+            showsSectionTitle: pairsWideCards
         )
     }
 
@@ -401,7 +619,7 @@ struct YearView: View {
     private var badgesExpandButton: some View {
         recapCornerExpandButton(
             identifier: "stats.premium.achievements",
-            hidden: showAchievements,
+            hidden: showAchievements || !premiumLoaded,
             action: openAchievements
         )
     }
@@ -409,7 +627,7 @@ struct YearView: View {
     private var routesExpandButton: some View {
         recapCornerExpandButton(
             identifier: "stats.premium.routes",
-            hidden: showRoutesMap,
+            hidden: showRoutesMap || !premiumLoaded,
             action: openRoutesMap
         )
     }
@@ -417,7 +635,7 @@ struct YearView: View {
     private var forecastExpandButton: some View {
         recapCornerExpandButton(
             identifier: "stats.premium.forecast.expand",
-            hidden: showForecastDetail,
+            hidden: showForecastDetail || !premiumLoaded,
             action: openForecastDetail
         )
         .accessibilityHidden(true)
@@ -492,15 +710,6 @@ struct YearView: View {
         StatsViewModel.selectableYears(earliestTripStart: earliestTripStart)
     }
 
-    private var yearAwardsMedals: [StatsYearAward] {
-        guard let yearAwards else { return [] }
-        return StatsYearAwardsPresenter.medals(
-            from: yearAwards,
-            goalMetersForMonth: { settings.goalMeters(forMonthContaining: $0) },
-            currencyCode: settings.fuelCurrency.rawValue
-        )
-    }
-
     private func handleYearAppear() {
         if forecastLoader == nil {
             forecastLoader = MonthCostForecastLoader(modelContainer: modelContext.container)
@@ -513,9 +722,42 @@ struct YearView: View {
         }
         refreshStoryHubVisibility()
         refreshEarliestTripStart()
-        schedulePremiumRefresh()
+        runEntranceIfNeeded()
         scheduleYearAwardsRefresh(delayMilliseconds: 0)
+        schedulePremiumRefresh()
         consumeYearDeepLink()
+    }
+
+    /// Cards come in one after another, each with its data already in place when the build is quick
+    /// enough. A slow build does not hold the tab: past the deadline the skeleton comes in instead.
+    private func runEntranceIfNeeded() {
+        guard entranceStyle != .none, entranceStep == 0 else { return }
+        RecapTabSessionCache.hasEntered = true
+        let style = entranceStyle
+        let sections = RecapSection.screenOrder(storyHubVisible: storyHubVisible)
+        // Data already here: the first card starts with the tab's first frame.
+        if let first = sections.first, hasData(for: first) { entranceStep = 1 }
+        Task { @MainActor in
+            let deadline = ContinuousClock.now + .milliseconds(450)
+            for (index, section) in sections.enumerated() {
+                while !hasData(for: section), ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+                entranceStep = max(entranceStep, index + 1)
+                try? await Task.sleep(for: .milliseconds(style.stepMilliseconds))
+            }
+            // The story hub can join late and shift every index by one.
+            entranceStep = Int.max
+        }
+    }
+
+    private func hasData(for section: RecapSection) -> Bool {
+        switch section {
+        case .recap: true
+        case .awards: yearAwards != nil
+        case .explore, .records, .fuel: insights != nil
+        case .badges, .routes, .forecast: premiumLoaded
+        }
     }
 
     private func handleYearStoreSave() {
@@ -554,15 +796,27 @@ struct YearView: View {
                 }
             }
         }
+        // The first card waits for the year totals; the heavier forecast must not queue ahead of them.
+        let firstTotals = yearAwards == nil ? yearAwardsLoader : nil
+        let totalsRequest = StatsYearAwardsRequest(storeVersion: version, year: selectedAwardsYear)
         Task {
+            _ = await firstTotals?.snapshot(for: totalsRequest)
             let builtForecast = await forecastActor.forecast(for: request)
             await MainActor.run {
-                forecast = builtForecast
                 if !UITestSupport.isEnabled {
                     _ = AchievementEvaluator.replayUnlockCelebrationsIfNeeded(in: modelContext)
                 }
-                achievements = AchievementEvaluator.displays(in: modelContext)
-                routeAggregates = FrequentRouteAggregateService.topAggregates(in: modelContext)
+                let builtAchievements = AchievementEvaluator.displays(in: modelContext)
+                let builtRoutes = FrequentRouteAggregateService.topAggregates(in: modelContext)
+                withAnimation(premiumLoaded ? nil : RecapCardEntrance.swap) {
+                    forecast = builtForecast
+                    achievements = builtAchievements
+                    routeAggregates = builtRoutes
+                    premiumLoaded = true
+                }
+                RecapTabSessionCache.forecast = builtForecast
+                RecapTabSessionCache.achievements = builtAchievements
+                RecapTabSessionCache.routeAggregates = builtRoutes
                 syncExpandModel()
                 let pending = achievements.filter(\.needsCelebration)
                 unlockQueue = AchievementUnlockQueue.merging(queued: unlockQueue, pending: pending)
@@ -578,6 +832,10 @@ struct YearView: View {
             yearAwardsLoader = loader
         }
         clampSelectedAwardsYear()
+        let insightsActor = insightsLoader ?? RecapInsightsLoader(modelContainer: modelContext.container)
+        if insightsLoader == nil {
+            insightsLoader = insightsActor
+        }
         let request = StatsYearAwardsRequest(storeVersion: storeVersion, year: selectedAwardsYear)
         yearAwardsRefreshTask = Task {
             if delayMilliseconds > 0 {
@@ -590,6 +848,19 @@ struct YearView: View {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 yearAwards = built
+                RecapTabSessionCache.yearAwards[request.year] = built
+            }
+            // Insights follow the awards build so the two never compete for the store.
+            let builtInsights = await insightsActor.snapshot(
+                for: RecapInsightsRequest(storeVersion: request.storeVersion, year: request.year)
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(insights == nil ? RecapCardEntrance.swap : nil) {
+                    insights = builtInsights
+                }
+                RecapTabSessionCache.insights[request.year] = builtInsights
+                expandModel.insights = builtInsights
             }
         }
     }
@@ -606,7 +877,7 @@ struct YearView: View {
     /// a reader further down keeps their place.
     private func applyStoryHubVisibility(_ visible: Bool) {
         guard visible != storyHubVisible else { return }
-        let order = RecapSection.order(storyHubVisible: visible)
+        let order = RecapSection.screenOrder(storyHubVisible: visible)
         let wasAtTop = recapSectionTracker.visibleSection == recapSectionTracker.order.first
         storyHubVisible = visible
         recapSectionTracker.updateOrder(order)
@@ -689,6 +960,21 @@ struct YearView: View {
 
     private func openForecastDetail() {
         presentRecapCard(.forecast, sourceHidden: $showForecastDetail, anchor: forecastCardFrame, startsShown: false)
+    }
+
+    private func openExplore() {
+        guard insights != nil else { return }
+        presentRecapCard(.explore, sourceHidden: $showExplore, anchor: insightFrames[.explore] ?? .zero, startsShown: false)
+    }
+
+    private func openRecords() {
+        guard insights != nil else { return }
+        presentRecapCard(.records, sourceHidden: $showRecords, anchor: insightFrames[.records] ?? .zero, startsShown: false)
+    }
+
+    private func openFuel() {
+        guard insights != nil else { return }
+        presentRecapCard(.fuel, sourceHidden: $showFuel, anchor: insightFrames[.fuel] ?? .zero, startsShown: false)
     }
 
     /// The card dissolves, then the root shell grows with the glass-panel motion.
@@ -814,5 +1100,9 @@ struct YearView: View {
         expandModel.badgesAnchor = badgesCardFrame
         expandModel.routesAnchor = routesCardFrame
         expandModel.forecastAnchor = forecastCardFrame
+        expandModel.insights = insights
+        expandModel.exploreAnchor = insightFrames[.explore] ?? .zero
+        expandModel.recordsAnchor = insightFrames[.records] ?? .zero
+        expandModel.fuelAnchor = insightFrames[.fuel] ?? .zero
     }
 }

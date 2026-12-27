@@ -273,6 +273,30 @@ final class TripStoreTests: XCTestCase {
         XCTAssertEqual(recentTrips.first?.id, recent.id)
     }
 
+    func testCompletedBeforeAndAwaitingGeocodeSkipUnfinishedTrips() throws {
+        let container = try ModelContainer(
+            for: Trip.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let old = Date().addingTimeInterval(-40 * 86_400)
+        let pending = Trip(startedAt: old, endedAt: old.addingTimeInterval(600), geocodeStatus: .pending)
+        let failed = Trip(startedAt: Date(), endedAt: Date(), geocodeStatus: .failed)
+        let complete = Trip(startedAt: Date(), endedAt: Date(), geocodeStatus: .complete)
+        let unfinished = Trip(startedAt: old, geocodeStatus: .pending)
+        [pending, failed, complete, unfinished].forEach(context.insert)
+        try context.save()
+
+        let cutoff = Date().addingTimeInterval(-30 * 86_400)
+        XCTAssertEqual(TripStore.completedBefore(cutoff, from: context).map(\.id), [pending.id])
+        XCTAssertEqual(
+            Set(TripStore.completedAwaitingGeocode(from: context).map(\.id)),
+            [pending.id, failed.id]
+        )
+        XCTAssertEqual(TripStore.trip(id: unfinished.id, from: context)?.id, unfinished.id)
+        XCTAssertNil(TripStore.trip(id: UUID(), from: context))
+    }
+
     func testSyncWidgetWeekDistanceUsesCalendarMonthNotRollingMonth() throws {
         let defaults = UserDefaults(suiteName: "group.com.milehound.app")
         let previousMonthDistance = defaults?.object(forKey: "stats.monthDistance")

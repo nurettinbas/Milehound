@@ -71,6 +71,7 @@ struct StatsChartPager<Content: View>: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                             .containerRelativeFrame(.horizontal)
                             .glassCarouselPage()
+                            .environment(\.statsRevealPage, index)
                             .id(index)
                     }
                 }

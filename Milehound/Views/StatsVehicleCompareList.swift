@@ -24,13 +24,15 @@ struct StatsVehicleCompareList: View {
                 Spacer(minLength: 0)
             }
 
-            ForEach(rows) { row in
-                vehicleRow(row)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                let delay = 0.12 + Double(min(index, 6)) * 0.09
+                vehicleRow(row, barDelay: delay + 0.1)
+                    .statsItemReveal("vehicle.\(row.id)", delay: delay, offset: CGSize(width: -44, height: 0))
             }
         }
     }
 
-    private func vehicleRow(_ row: VehicleCompareRow) -> some View {
+    private func vehicleRow(_ row: VehicleCompareRow, barDelay: Double) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 VehicleAvatarView(
@@ -65,7 +67,7 @@ struct StatsVehicleCompareList: View {
                 Spacer(minLength: 0)
             }
 
-            shareBar(for: row)
+            shareBar(for: row, delay: barDelay)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel(for: row))
@@ -79,7 +81,7 @@ struct StatsVehicleCompareList: View {
         return String(format: L10n.string("stats.compare.cost_per_km"), formatted)
     }
 
-    private func shareBar(for row: VehicleCompareRow) -> some View {
+    private func shareBar(for row: VehicleCompareRow, delay: Double) -> some View {
         StatsShareBar(
             share: StatsVehicleCompareBuilder.barShare(amount: row.amount, maxAmount: maxAmount),
             fill: StatsChartTheme.sliceColor(
@@ -88,7 +90,8 @@ struct StatsVehicleCompareList: View {
                 domainKeys: vehicleKeys,
                 palette: shellPalette,
                 scheme: colorScheme
-            )
+            ),
+            revealDelay: delay
         )
     }
 

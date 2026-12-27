@@ -62,7 +62,15 @@ class IntelligenceUITestCase: MilehoundUITestCase {
         row.tap()
         // iPad shows a vehicle summary pane first; Vehicle care opens the full screen.
         let care = any("vehicles.care.open")
-        if care.waitForExistence(timeout: 2) { care.tap() }
+        if care.waitForExistence(timeout: 2) {
+            care.tap()
+            return
+        }
+        // A tap while the seeded store is still settling can be dropped; the list stays up.
+        let listed = any("vehicles.row")
+        for _ in 0..<2 where !listed.waitForNonExistence(timeout: 3) && row.exists && row.isHittable {
+            row.tap()
+        }
     }
 }
 
@@ -345,6 +353,11 @@ final class TripTitleUITests: MilehoundUITestCase {
             field.tap()
             let wait = XCTNSPredicateExpectation(predicate: focused, object: field)
             if XCTWaiter().wait(for: [wait], timeout: 2) == .completed { return }
+            // The field can rest half under the tab bar, which takes the tap. Lift it clear.
+            if field.frame.maxY > app.frame.maxY * 0.85 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)))
+            }
         }
         XCTFail("The title field never took the keyboard")
     }
@@ -399,7 +412,7 @@ final class TripTitleUITests: MilehoundUITestCase {
         let field = app.textFields["trip.title.field"]
         XCTAssertTrue(field.waitForExistence(timeout: uiTimeout))
         revealHittable(field)
-        field.tap()
+        focus(field)
         field.typeText("Pazar kahvaltısı")
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation

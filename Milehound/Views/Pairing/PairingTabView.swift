@@ -168,14 +168,19 @@ struct PairingTabView: View {
                     addVehicleButton
                         .glassRow(position: .first)
 
-                    ForEach(Array(sortedVehicles.enumerated()), id: \.element.id) { index, vehicle in
-                        vehicleRow(vehicle)
-                            .confirmingDeleteSwipe(
-                                .vehicle(isActivePaired: vehicle.isDefault)
-                            ) {
-                                deleteVehicle(vehicle.id)
-                            }
-                            .glassRow(position: GlassRowPosition.index(index + 1, in: rowCount))
+                    BoundedListRegion(rowCount: sortedVehicles.count) {
+                        ForEach(Array(sortedVehicles.enumerated()), id: \.element.id) { index, vehicle in
+                            vehicleRow(vehicle)
+                                .confirmingDeleteSwipe(
+                                    .vehicle(isActivePaired: vehicle.isDefault)
+                                ) {
+                                    deleteVehicle(vehicle.id)
+                                }
+                                .glassBoundedRow(
+                                    position: GlassRowPosition.index(index + 1, in: rowCount),
+                                    index: index
+                                )
+                        }
                     }
                 }
             }

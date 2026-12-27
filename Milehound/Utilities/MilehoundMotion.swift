@@ -109,9 +109,11 @@ enum MilehoundMotion {
         reduceMotion ? .easeOut(duration: 0.1) : glassPanelSourceDissolve
     }
 
-    /// Recap card expand uses the glass-panel open. No separate spring.
+    /// Recap card grows out of its frame at the iOS Camera controls-panel pace (~0.3 s, slight settle).
+    static let recapCardExpandOpen = Animation.spring(response: 0.42, dampingFraction: 0.84)
+
     static func recapCardExpandOpen(reduceMotion: Bool) -> Animation {
-        glassPanelOpen(reduceMotion: reduceMotion)
+        reduceMotion ? .easeOut(duration: 0.18) : recapCardExpandOpen
     }
 
     /// Recap card collapse uses the glass-panel close.

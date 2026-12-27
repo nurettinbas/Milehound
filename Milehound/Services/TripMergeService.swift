@@ -71,7 +71,7 @@ enum TripMergeCore {
         privacyRadius: Double
     ) throws -> Trip {
         let completed = trips.filter { $0.endedAt != nil }.sorted { $0.startedAt < $1.startedAt }
-        let odometerVehicleIDs = Set(completed.compactMap(\.vehicleID))
+        let odometerMeters = VehicleOdometerService.countedMetersByVehicle(completed, in: context)
         let sourceJournalIDs = completed.map(\.journalID)
         let merged = try beginMergedTrip(from: completed, into: context)
         let fuelInputs = mergedFuelInputs(from: completed)
@@ -106,15 +106,7 @@ enum TripMergeCore {
             fuelUnitPrice: fuelInputs.unitPrice,
             context: context
         )
-        var affected = odometerVehicleIDs
-        if let mergedVehicleID = merged.vehicleID {
-            affected.insert(mergedVehicleID)
-        }
-        for id in affected {
-            if let vehicle = VehicleResolver.vehicle(withID: id, in: context) {
-                VehicleOdometerService.recompute(vehicle, in: context)
-            }
-        }
+        VehicleOdometerService.tripsMerged(into: merged, previouslyCounted: odometerMeters, in: context)
         applyCapturedMergeMembership(
             surviving: merged,
             journalIDs: sourceJournalIDs,
@@ -358,7 +350,7 @@ actor TripMergeWorker {
         )) ?? []
 
         let completed = fetched.filter { $0.endedAt != nil }.sorted { $0.startedAt < $1.startedAt }
-        let odometerVehicleIDs = Set(completed.compactMap(\.vehicleID))
+        let odometerMeters = VehicleOdometerService.countedMetersByVehicle(completed, in: modelContext)
         let sourceJournalIDs = completed.map(\.journalID)
         let merged = try TripMergeCore.beginMergedTrip(from: completed, into: modelContext)
 
@@ -401,15 +393,7 @@ actor TripMergeWorker {
             privacyRadius: privacyRadius,
             context: modelContext
         )
-        var affected = odometerVehicleIDs
-        if let mergedVehicleID = merged.vehicleID {
-            affected.insert(mergedVehicleID)
-        }
-        for id in affected {
-            if let vehicle = VehicleResolver.vehicle(withID: id, in: modelContext) {
-                VehicleOdometerService.recompute(vehicle, in: modelContext)
-            }
-        }
+        VehicleOdometerService.tripsMerged(into: merged, previouslyCounted: odometerMeters, in: modelContext)
         TripMergeCore.applyCapturedMergeMembership(
             surviving: merged,
             journalIDs: sourceJournalIDs,

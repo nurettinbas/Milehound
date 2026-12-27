@@ -298,6 +298,8 @@ struct StatsSegmentBar: View {
 struct StatsShareBar: View {
     var share: Double
     var fill: Color
+    var revealDelay: Double = 0
+    @Environment(\.recapCardHasArrived) private var cardHasArrived
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -329,6 +331,7 @@ struct StatsShareBar: View {
         .clipShape(Capsule())
         .accessibilityHidden(true)
         .onAppear(perform: reveal)
+        .onChange(of: cardHasArrived) { _, _ in reveal() }
     }
 
     private var playsMotion: Bool {
@@ -337,8 +340,10 @@ struct StatsShareBar: View {
 
     private func reveal() {
         if playsMotion {
+            // Inside an arriving card the bar waits, so it never fills before anyone sees it.
+            guard cardHasArrived else { return }
             progress = 0
-            withAnimation(MilehoundMotion.cardSpring) {
+            withAnimation(MilehoundMotion.cardSpring.delay(revealDelay)) {
                 progress = 1
             }
         } else {

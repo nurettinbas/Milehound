@@ -12,7 +12,9 @@ struct StatsForecastCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.recapCardHasArrived) private var hasArrived
     @State private var showsTrend = false
+    @State private var lineReveal: CGFloat = 1
 
     private var usesOverlay: Bool {
         forecast.hasData && !dynamicTypeSize.isAccessibilitySize
@@ -46,11 +48,7 @@ struct StatsForecastCard: View {
                 .padding(.trailing, StatsCardTokens.expandGlyphPosterInsets.trailing)
             }
         }
-        .glassEntranceGlint(
-            cornerRadius: StatsCardTokens.radius,
-            id: "stats.forecast.ready",
-            isEnabled: forecast.hasData
-        )
+        .recapReveal("forecast", isEnabled: forecast.hasData, progress: $lineReveal)
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("stats.premium.forecast")
@@ -58,6 +56,9 @@ struct StatsForecastCard: View {
         .accessibilityValue(accessibilityValue)
         .onAppear(perform: revealTrend)
         .onChange(of: forecast.trendRatio) { _, _ in
+            revealTrend()
+        }
+        .onChange(of: hasArrived) { _, _ in
             revealTrend()
         }
     }
@@ -69,7 +70,8 @@ struct StatsForecastCard: View {
             height: StatsCardTokens.posterHeight,
             reservesExpandSlot: showsExpandControl,
             showsTitle: showsTitle,
-            showsTrend: showsTrend
+            showsTrend: showsTrend,
+            lineReveal: lineReveal
         )
     }
 
@@ -128,12 +130,12 @@ struct StatsForecastCard: View {
             showsTrend = false
             return
         }
-        guard !showsTrend else { return }
+        guard !showsTrend, hasArrived else { return }
         guard playsMotion else {
             showsTrend = true
             return
         }
-        withAnimation(MilehoundMotion.pinPop.delay(0.08)) {
+        withAnimation(MilehoundMotion.pinPop.delay(0.5)) {
             showsTrend = true
         }
     }
@@ -388,6 +390,8 @@ struct StatsForecastHeroPoster: View {
     var reservesExpandSlot: Bool
     var showsTitle: Bool = true
     var showsTrend: Bool
+    /// 0...1: how much of the sparkline has been drawn, from the first month on.
+    var lineReveal: CGFloat = 1
     var cornerRadius: CGFloat = StatsCardTokens.radius
 
     @Environment(\.colorScheme) private var colorScheme
@@ -401,6 +405,9 @@ struct StatsForecastHeroPoster: View {
                 cornerRadius: cornerRadius
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .mask {
+                Rectangle().scaleEffect(x: lineReveal, anchor: .leading)
+            }
             LinearGradient(
                 colors: [
                     shellPalette.atmosphere(for: colorScheme).bottom.color.opacity(0.92),

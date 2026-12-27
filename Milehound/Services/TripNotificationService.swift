@@ -15,6 +15,9 @@ enum TripNotificationService {
     static let openTripsAction = "openTrips"
 
     static func requestAuthorizationIfNeeded() {
+        #if DEBUG
+        guard !RecapDemoSupport.isEnabled else { return }
+        #endif
         Task {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             guard settings.authorizationStatus == .notDetermined else { return }

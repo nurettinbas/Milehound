@@ -170,6 +170,40 @@ final class SideColumnChromeState {
     /// What the window overlay actually draws. The toolbar copy of the bell follows this,
     /// so the bell is in exactly one place: never both, never neither.
     private(set) var drawsStatusCapsule = false
+    /// Trip detail draws the bell in its own trailing capsule. A turn can put the Trips
+    /// root toolbar back on the bar, and that second bell stayed beside the capsule.
+    private(set) var tripDetailOwnsBell = false
+    /// Trip or Travel map is on screen. The wide header wash is cleared only then,
+    /// so the Trips list keeps the glass behind Start, merge, and the bell.
+    private(set) var mapDetailBareHeader = false
+    private var mapDetailBareHeaderCount = 0
+
+    func setTripDetailOwnsBell(_ owns: Bool) {
+        guard tripDetailOwnsBell != owns else { return }
+        tripDetailOwnsBell = owns
+    }
+
+    func setMapDetailBareHeader(_ visible: Bool) {
+        mapDetailBareHeaderCount += visible ? 1 : -1
+        if mapDetailBareHeaderCount < 0 { mapDetailBareHeaderCount = 0 }
+        let on = mapDetailBareHeaderCount > 0
+        guard mapDetailBareHeader != on else { return }
+        mapDetailBareHeader = on
+        if on {
+            // The bar hider may have finished its passes before this page claimed the flag.
+            DispatchQueue.main.async {
+                MapHeaderPlateClear.applyToKeyWindow()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                MapHeaderPlateClear.applyToKeyWindow()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                MapHeaderPlateClear.applyToKeyWindow()
+            }
+        } else {
+            MapHeaderPlateClear.restore()
+        }
+    }
 
     func setDetailVisible(_ visible: Bool, owner: UUID) {
         if visible {
@@ -392,7 +426,89 @@ private struct SideColumnDetailBack: ViewModifier {
     }
 }
 
+/// Back for a pushed map detail (trip, travel): the glass circle, except where a side tab
+/// column owns the back (the capsule, or the leading column's system chevron). At the root
+/// of a standalone pane the host draws the chevron, so adding the circle there would show
+/// a second, dead back button.
+///
+/// `isPushed` settles only after the push, so it must never change the view's structure:
+/// rebuilding the content would remove `NavigationDismissProbe` from its parent, which
+/// reads as a pop and ends the trip session. Only leaf values follow it here.
+private struct MapDetailGlassBack: ViewModifier {
+    let isPushed: Bool
+    let identifier: String
+    let action: () -> Void
+
+    @Environment(\.milehoundLayout) private var layout
+    @Bindable private var chrome = SideColumnChromeState.shared
+
+    /// A bottom tab bar (phone, wide landscape phone, iPad) keeps the system back: hiding
+    /// it turns off Apple's edge swipe-back on Trip and Travel detail.
+    /// Trailing side tab column whose capsule cannot hold Back (landscape book, a turn).
+    /// iOS parks the system back beside that column, and next to Share, map and bell it
+    /// falls into the "…" overflow. A leading glass back stays visible instead.
+    /// A leading column is the opposite: iOS parks the leading item in it, where the
+    /// system back draws as a chevron but a custom item becomes "…". It keeps the system back.
+    private var drawsLeadingBack: Bool {
+        guard isPushed, let bar = chrome.tabBarFrame else { return false }
+        guard SideColumnChromeResolver.isSideTabBar(bar) else { return false }
+        let window = chrome.windowSize
+        guard window.width > 1 else { return false }
+        let columnOnTrailingEdge = bar.midX > window.width / 2
+        return columnOnTrailingEdge && !chrome.parksDetailBack(layout: layout)
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            // On a side tab column (open Duo, closed cover) iOS parks the bar's back
+            // under the bell capsule; this moves it into the capsule instead.
+            content
+                .sideColumnDetailBack(hidesBarBack: drawsLeadingBack, enabled: isPushed)
+                .background {
+                    if drawsLeadingBack {
+                        // Hiding the system back turns the edge swipe off on iOS 26.
+                        NavigationInteractivePopEnabler(restoresEdgePopWithHiddenBack: true)
+                    }
+                }
+                .toolbar {
+                    if drawsLeadingBack {
+                        ToolbarItem(placement: .topBarLeading) {
+                            GlassToolbarBackButton(action: action)
+                                .accessibilityIdentifier(identifier)
+                        }
+                        .hideSharedToolbarBackgroundIfAvailable()
+                    }
+                }
+        } else {
+            content
+                .navigationBarBackButtonHidden(isPushed)
+                .background {
+                    if isPushed {
+                        NavigationInteractivePopEnabler()
+                    }
+                }
+                .toolbar {
+                    if isPushed {
+                        ToolbarItem(placement: .topBarLeading) {
+                            GlassToolbarBackButton(action: action)
+                                .accessibilityIdentifier(identifier)
+                        }
+                        .hideSharedToolbarBackgroundIfAvailable()
+                    }
+                }
+        }
+    }
+}
+
 extension View {
+    func mapDetailGlassBack(
+        isPushed: Bool,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        modifier(MapDetailGlassBack(isPushed: isPushed, identifier: identifier, action: action))
+    }
+
     /// Every pushed page under a tab uses this, or the side-column bell covers its back.
     func sideColumnDetailBack(
         hidesBarBack: Bool = false,

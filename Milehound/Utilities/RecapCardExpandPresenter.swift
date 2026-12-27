@@ -13,6 +13,10 @@ final class RecapExpandModel {
     var badgesAnchor: CGRect = .zero
     var routesAnchor: CGRect = .zero
     var forecastAnchor: CGRect = .zero
+    var insights: RecapInsightsSnapshot?
+    var exploreAnchor: CGRect = .zero
+    var recordsAnchor: CGRect = .zero
+    var fuelAnchor: CGRect = .zero
     /// Notification entry asks for a spotlight; the badge is picked once achievements have loaded.
     var spotlightRequested = false
     /// Badge being spotlighted.
@@ -58,14 +62,20 @@ final class RecapExpandModel {
         case .achievements: badgesAnchor
         case .routes: routesAnchor
         case .forecast: forecastAnchor
+        case .explore: exploreAnchor
+        case .records: recordsAnchor
+        case .fuel: fuelAnchor
         }
     }
 }
 
-enum RecapCardExpandKind: Equatable {
+enum RecapCardExpandKind: Hashable {
     case achievements
     case routes
     case forecast
+    case explore
+    case records
+    case fuel
 }
 
 /// Scale, blur, and anchor math shared by the shell. Tests cover this, not the view.
@@ -90,6 +100,62 @@ enum RecapCardExpandGeometry {
         let x = min(1, max(0, (anchor.midX - overlayGlobal.minX) / bounds.width))
         let y = min(1, max(0, (anchor.midY - overlayGlobal.minY) / bounds.height))
         return UnitPoint(x: x, y: y)
+    }
+
+    /// Where the full-screen surface sits at one end of the motion: content scale and offset
+    /// (scale is anchored at the top center) plus the rounded clip, in the overlay's own bounds.
+    struct Morph: Equatable {
+        var scale: CGFloat
+        var offset: CGSize
+        var clip: CGRect
+        var cornerRadius: CGFloat
+    }
+
+    /// Open, full screen. Square clip: the display rounds the corners itself (iPad and SE stay square).
+    static func expanded(bounds: CGSize) -> Morph {
+        Morph(
+            scale: 1,
+            offset: .zero,
+            clip: CGRect(origin: .zero, size: bounds),
+            cornerRadius: 0
+        )
+    }
+
+    /// Camera-panel style: the surface sits on the card where it is (any column, any device).
+    /// Content is scaled to the card width with its top on the card top, and clipped to the card.
+    /// An unusable anchor falls back to the old centered scale.
+    static func collapsed(
+        anchor: CGRect,
+        overlayGlobal: CGRect,
+        isClosing: Bool,
+        reduceMotion: Bool
+    ) -> Morph {
+        let bounds = overlayGlobal.size
+        if reduceMotion { return expanded(bounds: bounds) }
+        guard bounds.width > 1, bounds.height > 1,
+              AchievementGalleryExpandLayout.hasUsableSource(anchor) else {
+            let s = scale(isShown: false, isClosing: isClosing, reduceMotion: false)
+            let clip = CGRect(
+                x: bounds.width * (1 - s) / 2,
+                y: bounds.height * (1 - s) / 2,
+                width: bounds.width * s,
+                height: bounds.height * s
+            )
+            return Morph(
+                scale: s,
+                offset: CGSize(width: 0, height: clip.minY),
+                clip: clip,
+                cornerRadius: GlassTokens.cardRadius
+            )
+        }
+        let card = anchor.offsetBy(dx: -overlayGlobal.minX, dy: -overlayGlobal.minY)
+        let s = min(1, max(0.2, card.width / bounds.width))
+        return Morph(
+            scale: s,
+            offset: CGSize(width: card.midX - bounds.width / 2, height: card.minY),
+            clip: card,
+            cornerRadius: GlassTokens.cardRadius
+        )
     }
 
     /// Shrink toward the card where it is now. If that card is off screen, keep the open anchor.
@@ -275,6 +341,12 @@ private struct RecapCardExpandHostModifier: ViewModifier {
                 onClose: close,
                 onSwipeClose: swipe
             )
+        case .explore:
+            RecapExploreExpandOverlay(model: presentation.model, onClose: close, onSwipeClose: swipe)
+        case .records:
+            RecapRecordsExpandOverlay(model: presentation.model, onClose: close, onSwipeClose: swipe)
+        case .fuel:
+            RecapFuelExpandOverlay(model: presentation.model, onClose: close, onSwipeClose: swipe)
         }
     }
 }
@@ -325,19 +397,29 @@ private struct RecapCardExpandShell<Content: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let overlayGlobal = proxy.frame(in: .global)
-            let point = RecapCardExpandGeometry.unitPoint(for: anchor, overlayGlobal: overlayGlobal)
-            let scale = RecapCardExpandGeometry.scale(
-                isShown: isShown,
-                isClosing: isClosing,
-                reduceMotion: reduceMotion
-            )
+            let morph = isShown
+                ? RecapCardExpandGeometry.expanded(bounds: overlayGlobal.size)
+                : RecapCardExpandGeometry.collapsed(
+                    anchor: anchor,
+                    overlayGlobal: overlayGlobal,
+                    isClosing: isClosing,
+                    reduceMotion: reduceMotion
+                )
             let blur = RecapCardExpandGeometry.blur(isShown: isShown, reduceMotion: reduceMotion)
             ZStack {
                 Color.clear
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
+                // Grows out of the card's frame and folds back into it, like the camera panel.
                 surface(blur: blur)
-                    .scaleEffect(scale, anchor: point)
+                    .frame(width: overlayGlobal.width, height: overlayGlobal.height)
+                    .scaleEffect(morph.scale, anchor: .top)
+                    .offset(morph.offset)
+                    .mask(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: morph.cornerRadius, style: .continuous)
+                            .frame(width: morph.clip.width, height: morph.clip.height)
+                            .offset(x: morph.clip.minX, y: morph.clip.minY)
+                    }
                     .opacity(isShown ? 1 : 0)
                     .allowsHitTesting(isShown)
             }

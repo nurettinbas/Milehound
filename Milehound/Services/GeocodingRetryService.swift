@@ -16,10 +16,7 @@ final class GeocodingRetryService {
     func retryPendingTrips(in context: ModelContext) async {
         guard networkMonitor.isConnected else { return }
 
-        let complete = GeocodeStatus.complete.rawValue
-        let trips = TripStore.completed(from: context)
-
-        for trip in trips where trip.geocodeStatusRaw != complete {
+        for trip in TripStore.completedAwaitingGeocode(from: context) {
             await enrich(trip: trip, context: context)
         }
     }

@@ -45,7 +45,7 @@ enum DisplayReadingParser {
     /// `imageAspect` is the photo's width / height; it turns normalized boxes into a real shape.
     static func odometerCandidates(_ lines: [ReceiptTextLine], imageAspect: CGFloat = 1) -> [DisplayReadingCandidate] {
         let pattern = #/(?:^|[^\d.,])(\d{1,3}(?:[ .,]\d{3})+|\d{1,7}[.,]\d|\d{3,7})(?![\d.,:])/#
-        let folded = lines.map { segmentDigits(ReceiptAmountParser.foldKeepingPunctuation($0.text)) }
+        let folded = lines.map { droppingTemperaturesAndPercentages(segmentDigits(ReceiptAmountParser.foldKeepingPunctuation($0.text))) }
         let labelBoxes = zip(lines, folded).compactMap { line, text in isOdometerLabel(text) ? line.box : nil }
         let unitBoxes = zip(lines, folded).compactMap { line, text in standaloneUnit(text).map { (line.box, $0) } }
         let dial = dialScaleValues(folded)
@@ -55,35 +55,41 @@ enum DisplayReadingParser {
             let lineUnit = unitOnLine(text)
             let underLabel = text.contains("ODO") || labelBoxes.contains { isBelowLabel(line.box, label: $0) }
             let unitBeside = unitBoxes.first { isUnitBeside($0.0, number: line.box, imageAspect: imageAspect) }?.1
-            for match in text.matches(of: pattern) {
-                let printed = String(match.output.1)
-                let tenths = tenthsParts(printed)
-                let wholeDigits = tenths?.whole ?? printed.filter(\.isNumber)
-                guard let reading = Int(wholeDigits) else { continue }
-                // Only a unit tied to this number decides miles; a stray "MI" elsewhere does not.
-                let attached = unitAfter(text[match.range.upperBound...]) ?? unitBeside
-                // "RPMx1000" read as "RP40000": digits glued to a word are rarely a reading.
-                let gluedToWord = text[match.range].first?.isLetter == true
-                let value = attached == .mile ? Int((Double(reading) * Self.kilometresPerMile).rounded()) : reading
-                guard VehicleOdometerService.readingRange.contains(value), reading >= 10 else { continue }
-                sightings.append(OdometerSighting(
-                    observation: "\(line.source)|\(line.box)",
-                    value: value,
-                    printed: attached == .mile ? "\(printed) mi" : printed,
-                    box: line.box,
-                    isMiles: attached == .mile,
-                    allDigits: printed.filter(\.isNumber),
-                    isTenths: tenths != nil,
-                    base: Double(wholeDigits.count) + min(line.box.height, 0.08) * 40
-                        - (dial.contains(value) ? 3 : 0) + (line.source == .fast ? 1 : 0)
-                        - (gluedToWord ? 2 : 0),
-                    unitScore: attached != nil ? 5 : (lineUnit != nil ? 2 : 0),
-                    labelScore: underLabel ? 3 : 0,
-                    hasAttachedKilometres: attached != nil
-                ))
+            // A segment "1" lights only its right edge: OCR leaves a gap before it ("282 1" for 2821).
+            // The joined reading leads; the split one stays as a lower choice.
+            let joined = joiningSplitOnes(text)
+            let readings = joined == text ? [(text, 0.0)] : [(joined, 0.0), (text, 1.5)]
+            for (text, splitPenalty) in readings {
+                for match in text.matches(of: pattern) {
+                    let printed = String(match.output.1)
+                    let tenths = tenthsParts(printed)
+                    let wholeDigits = tenths?.whole ?? printed.filter(\.isNumber)
+                    guard let reading = Int(wholeDigits) else { continue }
+                    // Only a unit tied to this number decides miles; a stray "MI" elsewhere does not.
+                    let attached = unitAfter(text[match.range.upperBound...]) ?? unitBeside
+                    // "RPMx1000" read as "RP40000": digits glued to a word are rarely a reading.
+                    let gluedToWord = text[match.range].first?.isLetter == true
+                    let value = attached == .mile ? Int((Double(reading) * Self.kilometresPerMile).rounded()) : reading
+                    guard VehicleOdometerService.readingRange.contains(value), reading >= 10 else { continue }
+                    sightings.append(OdometerSighting(
+                        observation: "\(line.source)|\(line.box)",
+                        value: value,
+                        printed: attached == .mile ? "\(printed) mi" : printed,
+                        box: line.box,
+                        isMiles: attached == .mile,
+                        allDigits: printed.filter(\.isNumber),
+                        isTenths: tenths != nil,
+                        base: Double(wholeDigits.count) + min(line.box.height, 0.08) * 40
+                            - (dial.contains(value) ? 3 : 0) + (line.source == .fast ? 1 : 0)
+                            - (gluedToWord ? 2 : 0) - splitPenalty,
+                        unitScore: attached != nil ? 5 : (lineUnit != nil ? 2 : 0),
+                        labelScore: underLabel ? 3 : 0,
+                        hasAttachedKilometres: attached != nil
+                    ))
+                }
             }
         }
-        sightings = mergingDroppedPoints(sightings)
+        sightings = favoringLitMiddleSegments(mergingDroppedPoints(sightings))
         let unitValues = Set(sightings.filter(\.hasAttachedKilometres).map(\.value))
         let largestWithUnit = unitValues.count > 1 ? unitValues.max() : nil
 
@@ -132,6 +138,32 @@ enum DisplayReadingParser {
         return (String(printed[..<separator]).filter(\.isNumber), String(tail))
     }
 
+    /// Close-up text that shows the same digits with a tenth: "192182" in "-12.0°C 19218.2 km" →
+    /// "19218.2 KM". Any other digits, or no point, give nothing.
+    static func tenthsReading(of digits: String, in text: String) -> String? {
+        let folded = ReceiptAmountParser.foldKeepingPunctuation(text)
+        for match in folded.matches(of: #/(?:^|[^\d.,])(\d+[.,]\d)(?![\d.,:])/#) {
+            let printed = String(match.output.1)
+            guard printed.filter(\.isNumber) == digits else { continue }
+            switch unitAfter(folded[match.range.upperBound...]) {
+            case .kilometre: return "\(printed) KM"
+            case .mile: return "\(printed) MI"
+            case nil: return printed
+            }
+        }
+        return nil
+    }
+
+    /// The outside temperature often shares a row with the odometer ("-12.0°C 19218.2 km").
+    /// Only the temperature goes; the rest of the line still counts. The same for "80 %" or "%80".
+    private static func droppingTemperaturesAndPercentages(_ folded: String) -> String {
+        folded.replacingOccurrences(
+            of: #"(?<![\d.,])[-+]?\d{1,3}(?:[.,]\d)? ?(?:°(?: ?[CF](?![A-Z]))?|%)|% ?\d{1,3}(?![\d.,])"#,
+            with: " ",
+            options: .regularExpression
+        )
+    }
+
     /// One pass reads "2749.4 km", another drops the point and reads "27494 km" in the same place.
     /// The integer is the misread: it goes, and its unit and label credit move to the tenths reading.
     private static func mergingDroppedPoints(_ sightings: [OdometerSighting]) -> [OdometerSighting] {
@@ -150,6 +182,24 @@ enum DisplayReadingParser {
             result[match].hasAttachedKilometres = result[match].hasAttachedKilometres || result[index].hasAttachedKilometres
         }
         return result.filter { !$0.dropped }
+    }
+
+    /// A dim middle segment turns 8 into 0 ("2021" for 2821); a dark segment rarely lights up.
+    /// Of two readings in the same place that differ only by 8 where the other has 0, the 8 leads.
+    private static func favoringLitMiddleSegments(_ sightings: [OdometerSighting]) -> [OdometerSighting] {
+        var result = sightings
+        for index in result.indices {
+            let digits = Array(result[index].allDigits)
+            guard digits.contains("8") else { continue }
+            let box = result[index].box.insetBy(dx: -0.01, dy: -0.01)
+            let beatsAMisread = sightings.contains { other in
+                let otherDigits = Array(other.allDigits)
+                guard otherDigits.count == digits.count, otherDigits != digits, other.box.intersects(box) else { return false }
+                return zip(digits, otherDigits).allSatisfy { $0 == $1 || ($0 == "8" && $1 == "0") }
+            }
+            if beatsAMisread { result[index].base += 0.5 }
+        }
+        return result
     }
 
     /// Seven-segment digits come back as look-alike letters ("2S85", "B4O12"). A run that is
@@ -173,6 +223,16 @@ enum DisplayReadingParser {
             index = end
         }
         return String(characters)
+    }
+
+    /// "282 1-" → "2821-", "282 I" → "2821". Only a lone 1 (or its look-alikes) right after a
+    /// digit group joins; "282 14" or "TRIP I" stay as they are.
+    static func joiningSplitOnes(_ folded: String) -> String {
+        folded.replacingOccurrences(
+            of: #"(?<=\d) ([1I|])(?![\dA-Z])"#,
+            with: "1",
+            options: .regularExpression
+        )
     }
 
     private static func isSegmentCharacter(_ character: Character) -> Bool {
@@ -254,8 +314,10 @@ enum DisplayReadingParser {
     }
 
     private static func isNonOdometerLine(_ folded: String) -> Bool {
-        let blocked = ["KM/H", "KMH", "MPH", "RPM", "%", "°", "L/100", "/100", "KM/L", "TRIP", "RANGE", "MENZIL", "DTE"]
+        let blocked = ["KM/H", "KMH", "MPH", "RPM", "°", "L/100", "/100", "KM/L", "TRIP", "RANGE", "MENZIL", "DTE"]
         return blocked.contains { folded.contains($0) } || isConsumptionUnitMisread(folded)
+            // A "%" away from any digit is a dashboard icon misread; it says nothing about the numbers.
+            || folded.range(of: #"\d ?%|%\d"#, options: .regularExpression) != nil
     }
 
     /// The "l/100 km" printed under a consumption value, read without its slash: "1100 KM",

@@ -18,6 +18,8 @@ struct StatsDeferredChart<Content: View, TitleAccessory: View>: View {
             if isLoaded {
                 content()
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .statsChartMask()
+                    .statsChartReveal()
                     .chartStatsAppearAnimation(reduceMotion: reduceMotion)
             } else {
                 StatsChartSkeleton(height: chartHeight, reduceMotion: reduceMotion)
@@ -89,6 +91,7 @@ struct StatsDeferredContent<Content: View>: View {
         Group {
             if isLoaded {
                 content()
+                    .statsChartReveal()
                     .chartStatsAppearAnimation(reduceMotion: reduceMotion)
             } else {
                 StatsChartSkeleton(height: placeholderHeight, reduceMotion: reduceMotion)

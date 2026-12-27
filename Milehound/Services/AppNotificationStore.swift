@@ -92,14 +92,15 @@ enum NotificationRoute: Equatable {
     }
 
     @MainActor
-    func perform() {
+    /// `fromSystem`: the user tapped a banner outside the app, so a trip opens without the push.
+    func perform(fromSystem: Bool = false) {
         switch self {
         case .pairing:
             TabSelection.shared.openPairing()
         case .vehicleCare(let id):
             TabSelection.shared.openVehicleCare(vehicleID: id)
         case .trip(let id):
-            TabSelection.shared.openTrip(id: id)
+            TabSelection.shared.openTrip(id: id, instantly: fromSystem)
         case .achievements:
             TabSelection.shared.openStats(anchor: .achievements)
         case .recap:

@@ -56,7 +56,7 @@ Milehound is a native SwiftUI app built with SwiftData. It records routes locall
 - Trip stops, route thumbnails, Light/Dark share cards
 - Swift Charts stats, trends, monthly distance goals
 - **Stats comparison**: glass cards, filters, period comparison. See [Stats tab](docs/STATS_TAB.md)
-- **Recap tab**: year awards, badges, frequent routes, month forecast, and the year recap story every January. See [Recap tab](docs/YEAR_TAB.md)
+- **Recap tab**: year overview, badges, frequent routes, month forecast, and the year recap story every January. See [Recap tab](docs/YEAR_TAB.md)
 - Category filters, trip merge (no split)
 - **Share card** from trip detail (9:16 JPEG, privacy-clipped route)
 - **Favorite place filter** on Trips and Stats
@@ -208,7 +208,7 @@ docs/                 # Battery, design system, Stats, TestFlight, privacy, supp
 - [Fuel estimation](docs/FUEL_ESTIMATION.md) — Avg vs estimated fuel, additive GPS litres, backfill
 - [Fuel estimation (wiki)](https://github.com/nurettinbas/Milehound/wiki/Fuel-Estimation)
 - [Stats tab](docs/STATS_TAB.md) — filter card, card spans, nested tiles, deferred charts
-- [Recap tab](docs/YEAR_TAB.md) — year awards, badges, frequent routes, month forecast, year recap
+- [Recap tab](docs/YEAR_TAB.md) — year overview, badges, frequent routes, month forecast, year recap
 - [Stats (wiki)](https://github.com/nurettinbas/Milehound/wiki/Stats)
 - [Recap (wiki)](https://github.com/nurettinbas/Milehound/wiki/Recap)
 - [Architecture (wiki)](https://github.com/nurettinbas/Milehound/wiki/Architecture) — schema **V27**, models, derived caches

@@ -213,6 +213,7 @@ struct TravelJournalDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isPresented) private var isPresented
     @Query private var places: [SavedPlace]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -232,6 +233,7 @@ struct TravelJournalDetailView: View {
     @State private var memberDayGroups: [TravelJournalDayGroup] = []
     @State private var cachedWindowInsets: UIEdgeInsets?
     @State private var isMapExpanded = false
+    @State private var claimedBareHeader = false
     @State private var isMapExpandTransitioning = false
     @State private var refitAfterTransition = false
     @State private var panelDetent: TravelJournalPanelDetent = .compact
@@ -287,10 +289,24 @@ struct TravelJournalDetailView: View {
             .ignoresSafeArea(edges: .bottom)
             .glassNavigationChrome()
             .glassMapTopEdgeHidden()
+            .onAppear {
+                guard !claimedBareHeader else { return }
+                claimedBareHeader = true
+                SideColumnChromeState.shared.setMapDetailBareHeader(true)
+            }
+            .onDisappear {
+                guard claimedBareHeader else { return }
+                claimedBareHeader = false
+                SideColumnChromeState.shared.setMapDetailBareHeader(false)
+            }
             .navigationTitle(showsNavTitle ? journal.title : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .glassDetailBackNavigation(action: dismiss.callAsFunction)
+            .mapDetailGlassBack(
+                isPushed: isPresented,
+                identifier: "journalDetail.back",
+                action: popJournalDetail
+            )
             .toolbar {
                 if showsNavTitle {
                     GlassToolbarNavTitleItem(title: journal.title)
@@ -318,6 +334,17 @@ struct TravelJournalDetailView: View {
             .onChange(of: cornerCardExpanded) { _, _ in
                 scheduleMapRefit(delayMilliseconds: 120)
             }
+    }
+
+    /// Pops this travel off `tripsPath`. `dismiss()` on a landscape detail can tear down
+    /// the window instead of the page.
+    private func popJournalDetail() {
+        let tabs = TabSelection.shared
+        guard !tabs.tripsPath.isEmpty else {
+            dismiss()
+            return
+        }
+        tabs.tripsPath.removeLast()
     }
 
     private var mapRoot: some View {

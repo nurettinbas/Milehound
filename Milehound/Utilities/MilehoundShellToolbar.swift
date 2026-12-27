@@ -22,11 +22,14 @@ struct MilehoundShellToolbar: ViewModifier {
         content.toolbar {
             if !pageOwnsLeading, showsStart {
                 ToolbarItem(placement: .topBarLeading) {
-                    startCluster
+                    GlassToolbarStartCapsule {
+                        startCluster
+                    }
                 }
+                .hideSharedToolbarBackgroundIfAvailable()
             }
             // The bell is in the bar exactly when the side-column capsule is not drawn.
-            if !pageOwnsTrailing, !chrome.drawsStatusCapsule {
+            if !pageOwnsTrailing, !chrome.drawsStatusCapsule, !chrome.tripDetailOwnsBell {
                 ToolbarItem(placement: .topBarTrailing) {
                     statusPair
                 }
@@ -59,6 +62,7 @@ struct MilehoundShellToolbar: ViewModifier {
             Button(action: startOrFocusRecording) {
                 MilehoundRunningHoundIcon(reduceMotion: reduceMotion)
             }
+            .buttonStyle(.glassPlainHit)
             .accessibilityLabel(L10n.string("action.start"))
             .accessibilityIdentifier("shell.start")
         }

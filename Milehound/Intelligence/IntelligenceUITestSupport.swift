@@ -27,9 +27,9 @@ enum IntelligenceUITestSupport {
     /// Unit tests set this so Ask chrome does not follow the host's Apple Intelligence.
     /// GitHub simulators report the model unavailable; a local Mac often reports it ready.
     /// Release builds ignore the value.
-    static var unitTestForcedStatus: IntelligenceStatus?
+    @MainActor static var unitTestForcedStatus: IntelligenceStatus?
 
-    static var forcedStatus: IntelligenceStatus? {
+    @MainActor static var forcedStatus: IntelligenceStatus? {
         #if DEBUG
         if let unitTestForcedStatus { return unitTestForcedStatus }
         #endif

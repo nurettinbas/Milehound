@@ -141,12 +141,16 @@ struct GlassToolbarNavTitle: View {
 }
 
 /// `ToolbarItem(placement: .title)` plus hidden shared background.
+/// `horizontalOffset` shifts the words after the bar has centered them. Trip detail
+/// uses that on the landscape split so "Trip" sits in the middle of the map pane.
 struct GlassToolbarNavTitleItem: ToolbarContent {
     let title: String
+    var horizontalOffset: CGFloat = 0
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .title) {
             GlassToolbarNavTitle(title: title)
+                .offset(x: horizontalOffset)
         }
         .hideSharedToolbarBackgroundIfAvailable()
     }
@@ -236,6 +240,29 @@ struct GlassToolbarPill<Content: View>: View {
         }
         .padding(.horizontal, GlassTokens.toolbarPillHorizontalInset)
         .frame(height: GlassTokens.toolbarControlCircleSide)
+        .environment(\.glassToolbarInPill, true)
+        .glassCapsuleChrome()
+    }
+}
+
+/// Vehicle picker and Start share one Liquid Glass capsule.
+/// The Start hound plus its label is taller than a 44pt glyph pill, so the
+/// capsule hugs that pair. iPad and Mac otherwise collapse a toolbar `Menu`
+/// into a circle and drop Start. Hide the shared toolbar platter on the item.
+struct GlassToolbarStartCapsule<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            content
+        }
+        .padding(.horizontal, GlassTokens.toolbarPillHorizontalInset)
+        .padding(.vertical, 4)
+        .frame(minWidth: 108, minHeight: GlassTokens.toolbarControlCircleSide)
         .environment(\.glassToolbarInPill, true)
         .glassCapsuleChrome()
     }

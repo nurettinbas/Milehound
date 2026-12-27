@@ -135,6 +135,72 @@ final class VehicleOdometerServiceTests: XCTestCase {
         XCTAssertEqual(schedule.lastCompletedOdometerKm, 1_000)
     }
 
+    /// The reading is often typed in the car with the trip already recording.
+    func testReadingTypedDuringATripCountsTheRestOfThatTrip() throws {
+        let context = try makeContext()
+        let vehicle = makeVehicle(in: context)
+        let trip = makeTrip(meters: 40_000, startedAt: anchor.addingTimeInterval(-300), vehicle: vehicle, in: context)
+        trip.endedAt = nil
+        addPoints(to: trip, in: context)
+
+        VehicleOdometerService.setReading(km: 1_000, at: anchor, vehicle: vehicle, in: context)
+        XCTAssertEqual(vehicle.currentOdometerKm, 1_000)
+
+        trip.endedAt = anchor.addingTimeInterval(300)
+        VehicleOdometerService.tripAdded(trip, in: context)
+        XCTAssertEqual(vehicle.odometerTripMetersSinceAnchor ?? 0, 20_000, accuracy: 50)
+
+        VehicleOdometerService.tripRemoved(trip, in: context)
+        XCTAssertEqual(vehicle.currentOdometerKm, 1_000)
+    }
+
+    func testRecomputeLeavesOutATripStillRecording() throws {
+        let context = try makeContext()
+        let vehicle = makeVehicle(in: context)
+        let trip = makeTrip(meters: 8_000, startedAt: anchor.addingTimeInterval(60), vehicle: vehicle, in: context)
+        trip.endedAt = nil
+        VehicleOdometerService.setReading(km: 500, at: anchor, vehicle: vehicle, in: context)
+        XCTAssertEqual(vehicle.currentOdometerKm, 500)
+
+        trip.endedAt = anchor.addingTimeInterval(660)
+        VehicleOdometerService.tripAdded(trip, in: context)
+        XCTAssertEqual(vehicle.currentOdometerKm, 508)
+    }
+
+    func testHistoryCleanupAndLaterMergeKeepTheKilometres() throws {
+        let context = try makeContext()
+        let vehicle = makeVehicle(in: context)
+        VehicleOdometerService.setReading(km: 10_000, at: anchor, vehicle: vehicle, in: context)
+        let old = makeTrip(meters: 100_000, startedAt: anchor.addingTimeInterval(60), vehicle: vehicle, in: context)
+        let first = makeTrip(meters: 20_000, startedAt: Date().addingTimeInterval(-7_200), vehicle: vehicle, in: context)
+        let second = makeTrip(meters: 30_000, startedAt: Date().addingTimeInterval(-3_600), vehicle: vehicle, in: context)
+        for trip in [old, first, second] { VehicleOdometerService.tripAdded(trip, in: context) }
+        try context.save()
+        XCTAssertEqual(vehicle.currentOdometerKm, 10_150)
+
+        XCTAssertEqual(try TripCleanupService.cleanupOldTrips(in: context, olderThanDays: 30), 1)
+        XCTAssertEqual(vehicle.currentOdometerKm, 10_150)
+
+        _ = try TripMergeService.merge(trips: [first, second], into: context)
+        XCTAssertEqual(vehicle.currentOdometerKm, 10_150)
+    }
+
+    /// Evenly spaced path from 300 s before the anchor to 300 s after it.
+    private func addPoints(to trip: Trip, in context: ModelContext) {
+        for index in 0...10 {
+            let point = TripPoint(
+                timestamp: anchor.addingTimeInterval(Double(index - 5) * 60),
+                latitude: 41 + Double(index) * 0.01,
+                longitude: 29,
+                sequence: index,
+                trip: trip
+            )
+            context.insert(point)
+            trip.points.append(point)
+        }
+        trip.invalidatePointCaches()
+    }
+
     private func makeContext() throws -> ModelContext {
         let container = try ModelContainerFactory.makeInMemory()
         self.container = container

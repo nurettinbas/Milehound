@@ -1,4 +1,5 @@
 import ActivityKit
+import CoreLocation
 import Foundation
 import UIKit
 
@@ -10,6 +11,8 @@ enum RecordingLiveActivityService {
     private static var lastPublishedIsPaused: Bool?
     private static var dashboardOccluded = false
     private static var operationChain: Task<Void, Never>?
+    /// Re-encode the route only when new points arrived.
+    private static var cachedRouteShape: (pointCount: Int, shape: [UInt8]?) = (0, nil)
 
     /// Snapshot for deferred recreate when `Activity.request` is blocked in background.
     private struct PendingRestart {
@@ -210,7 +213,9 @@ enum RecordingLiveActivityService {
         force: Bool = false,
         vehicleSystemImage: String = "car.side.fill",
         vehicleSymbolScaleX: Double = -1,
-        vehiclePhotoRevision: String? = nil
+        vehiclePhotoRevision: String? = nil,
+        routeCoordinates: [CLLocationCoordinate2D] = [],
+        routeProgress: Double? = nil
     ) {
         let pauseStateChanged = lastPublishedIsPaused != isPaused
         let now = Date()
@@ -232,7 +237,9 @@ enum RecordingLiveActivityService {
             vehicleSystemImage: vehicleSystemImage,
             vehicleSymbolScaleX: vehicleSymbolScaleX,
             vehiclePhotoRevision: vehiclePhotoRevision,
-            effectiveStartedAt: Date().addingTimeInterval(-elapsed)
+            effectiveStartedAt: Date().addingTimeInterval(-elapsed),
+            routeShape: routeShape(for: routeCoordinates),
+            routeProgress: routeProgress
         )
         let content = ActivityContent(state: state, staleDate: nil)
 
@@ -261,13 +268,23 @@ enum RecordingLiveActivityService {
               current.vehicleSystemImage == next.vehicleSystemImage,
               current.vehicleSymbolScaleX == next.vehicleSymbolScaleX,
               current.vehiclePhotoRevision == next.vehiclePhotoRevision,
+              current.routeShape == next.routeShape,
+              current.routeProgress == next.routeProgress,
               abs(current.distanceMeters - next.distanceMeters) < 0.5 else {
             return false
         }
         return true
     }
 
+    private static func routeShape(for coordinates: [CLLocationCoordinate2D]) -> [UInt8]? {
+        if coordinates.count != cachedRouteShape.pointCount {
+            cachedRouteShape = (coordinates.count, LiveActivityRouteShape.encode(coordinates))
+        }
+        return cachedRouteShape.shape
+    }
+
     static func stop() {
+        cachedRouteShape = (0, nil)
         lastUpdateAt = nil
         lastPublishedIsPaused = nil
         clearPendingRestart()

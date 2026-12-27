@@ -268,6 +268,8 @@ final class LaunchIntroSession {
     private(set) var openedFromURL = false
     private(set) var openedFromNotification = false
     private var didClaimScene = false
+    /// Request already routed while the scene was connecting. UIKit delivers the same response again later.
+    private var routedNotificationID: String?
 
     func noteURLOpen() {
         openedFromURL = true
@@ -275,6 +277,17 @@ final class LaunchIntroSession {
 
     func noteNotificationTap() {
         openedFromNotification = true
+    }
+
+    func noteRoutedNotification(_ requestID: String) {
+        routedNotificationID = requestID
+    }
+
+    /// True once for the response that was already routed at scene connection.
+    func consumeRoutedNotification(_ requestID: String) -> Bool {
+        guard routedNotificationID == requestID else { return false }
+        routedNotificationID = nil
+        return true
     }
 
     /// The first caller in the process owns the intro.

@@ -203,11 +203,13 @@ struct PairingVehicleEditorForm: View {
             if draft == nil {
                 reloadDraft()
             }
+            syncOdometer()
             syncUnsavedChanges()
             syncSaveDisabled()
             syncKeyboardNav()
         }
         .onChange(of: vehicle.id) { _, _ in reloadDraft() }
+        .onChange(of: vehicle.currentOdometerKm) { _, _ in syncOdometer() }
         .onChange(of: draft) { _, _ in
             syncUnsavedChanges()
             syncKeyboardNav()
@@ -798,6 +800,13 @@ struct PairingVehicleEditorForm: View {
         tapHintBounceOffset = 0
         syncUnsavedChanges()
         syncKeyboardNav()
+    }
+
+    private func syncOdometer() {
+        guard var next = draft else { return }
+        next.syncOdometer(vehicle.currentOdometerKm)
+        guard next != draft else { return }
+        draft = next
     }
 
     private func syncUnsavedChanges() {

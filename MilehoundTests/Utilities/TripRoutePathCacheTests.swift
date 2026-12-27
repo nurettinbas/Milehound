@@ -49,8 +49,7 @@ final class TripRoutePathCacheTests: XCTestCase {
         cache.storeForTesting(payload, for: trip.id)
         cache.clearMemory()
 
-        // Give the serial disk queue a moment to finish the atomic write.
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForDisk(trip.id, holds: true)
 
         let restored = await cache.path(for: trip, container: container)
         XCTAssertEqual(restored.count, samples.count)
@@ -82,7 +81,7 @@ final class TripRoutePathCacheTests: XCTestCase {
         )
         cache.storeForTesting(stale, for: trip.id)
         cache.clearMemory()
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForDisk(trip.id, holds: true)
         cache.resetWorkerInvocationCount()
 
         let path = await cache.path(for: trip, container: container)
@@ -102,10 +101,10 @@ final class TripRoutePathCacheTests: XCTestCase {
             ]]
         )
         cache.storeForTesting(payload, for: trip.id)
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForDisk(trip.id, holds: true)
 
         cache.remove(for: trip.id)
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForDisk(trip.id, holds: false)
 
         XCTAssertNil(cache.cachedPath(for: trip.id, fingerprint: fingerprint))
         let disk = await cache.readDiskForTesting(tripID: trip.id)
@@ -136,7 +135,7 @@ final class TripRoutePathCacheTests: XCTestCase {
         )
         let payload = TripRoutePathPayload.from(samples: samples, fingerprint: fingerprint)
         cache.storeForTesting(payload, for: trip.id)
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForDisk(trip.id, holds: true)
         cache.clearMemory()
         cache.resetWorkerInvocationCount()
 
@@ -164,7 +163,7 @@ final class TripRoutePathCacheTests: XCTestCase {
             TripRoutePathPayload(fingerprint: fingerprint, pieces: []),
             for: trip.id
         )
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForDisk(trip.id, holds: true)
 
         // Corrupt by writing truncated bytes through the public remove + direct file write.
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -177,6 +176,16 @@ final class TripRoutePathCacheTests: XCTestCase {
         let path = await cache.path(for: trip, container: container)
         XCTAssertGreaterThan(cache.workerInvocationCount, 0)
         XCTAssertFalse(path.isEmpty)
+    }
+
+    /// The cache writes and deletes on a utility task. A fixed sleep loses that race on a busy machine.
+    private func waitForDisk(_ tripID: UUID, holds expected: Bool) async throws {
+        for _ in 0..<500 {
+            let stored = await TripRoutePathCache.shared.readDiskForTesting(tripID: tripID)
+            if (stored != nil) == expected { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("disk cache never became \(expected ? "present" : "absent")")
     }
 
     @discardableResult

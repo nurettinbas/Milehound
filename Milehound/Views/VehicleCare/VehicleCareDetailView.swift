@@ -331,20 +331,25 @@ struct VehicleDetailView: View {
                         .foregroundStyle(careRowSecondaryInk)
                         .glassRow(position: .last)
                 } else {
-                    ForEach(Array(schedules.enumerated()), id: \.element.id) { index, schedule in
-                        trackingCardRow(schedule)
-                            .glassRow(position: GlassRowPosition.index(index + 1, in: schedules.count + 1))
-                            .confirmingDeleteSwipe {
-                                deleteSchedule(schedule)
-                            }
-                            .swipeActions(edge: .leading) {
-                                Button {
-                                    openCompleteSchedule(schedule.id)
-                                } label: {
-                                    Label(L10n.string("vehicles.care.complete"), systemImage: "checkmark.circle")
+                    BoundedListRegion(rowCount: schedules.count) {
+                        ForEach(Array(schedules.enumerated()), id: \.element.id) { index, schedule in
+                            trackingCardRow(schedule)
+                                .glassBoundedRow(
+                                    position: GlassRowPosition.index(index + 1, in: schedules.count + 1),
+                                    index: index
+                                )
+                                .confirmingDeleteSwipe {
+                                    deleteSchedule(schedule)
                                 }
-                                .tint(shellPalette.tintColor(for: colorScheme))
-                            }
+                                .swipeActions(edge: .leading) {
+                                    Button {
+                                        openCompleteSchedule(schedule.id)
+                                    } label: {
+                                        Label(L10n.string("vehicles.care.complete"), systemImage: "checkmark.circle")
+                                    }
+                                    .tint(shellPalette.tintColor(for: colorScheme))
+                                }
+                        }
                     }
                 }
             } header: {
@@ -371,12 +376,17 @@ struct VehicleDetailView: View {
                         .foregroundStyle(careRowSecondaryInk)
                         .glassRow(position: .last)
                 } else {
-                    ForEach(Array(expenses.enumerated()), id: \.element.id) { index, expense in
-                        expenseCardRow(expense)
-                            .glassRow(position: GlassRowPosition.index(index + 1, in: expenses.count + 1))
-                            .confirmingDeleteSwipe {
-                                deleteExpense(expense)
-                            }
+                    BoundedListRegion(rowCount: expenses.count) {
+                        ForEach(Array(expenses.enumerated()), id: \.element.id) { index, expense in
+                            expenseCardRow(expense)
+                                .glassBoundedRow(
+                                    position: GlassRowPosition.index(index + 1, in: expenses.count + 1),
+                                    index: index
+                                )
+                                .confirmingDeleteSwipe {
+                                    deleteExpense(expense)
+                                }
+                        }
                     }
                 }
             } header: {
@@ -397,12 +407,17 @@ struct VehicleDetailView: View {
 
             if !upcomingInstallments.isEmpty {
                 Section {
-                    ForEach(Array(upcomingInstallments.enumerated()), id: \.element.id) { index, expense in
-                        expenseCardRow(expense)
-                            .glassRow(position: GlassRowPosition.index(index, in: upcomingInstallments.count))
-                            .confirmingDeleteSwipe {
-                                deleteExpense(expense)
-                            }
+                    BoundedListRegion(rowCount: upcomingInstallments.count, opensCard: true) {
+                        ForEach(Array(upcomingInstallments.enumerated()), id: \.element.id) { index, expense in
+                            expenseCardRow(expense)
+                                .glassBoundedRow(
+                                    position: GlassRowPosition.index(index, in: upcomingInstallments.count),
+                                    index: index
+                                )
+                                .confirmingDeleteSwipe {
+                                    deleteExpense(expense)
+                                }
+                        }
                     }
                 } header: {
                     Text(L10n.string("vehicles.care.expenses.upcoming"))

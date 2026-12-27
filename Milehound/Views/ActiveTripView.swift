@@ -11,6 +11,7 @@ struct RecordingVehiclePicker: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shellPalette) private var shellPalette
+    @State private var showsVehicleList = false
 
     private var sortedVehicles: [VehicleProfile] {
         vehicles.sorted { lhs, rhs in
@@ -36,44 +37,109 @@ struct RecordingVehiclePicker: View {
     }
 
     var body: some View {
+        Group {
+            if compact {
+                menuControl
+            } else {
+                // iPad and Mac turn a toolbar Menu into the only bar button and drop Start.
+                toolbarControl
+            }
+        }
+        .accessibilityLabel(L10n.string("recording.vehicle.accessibility"))
+        .accessibilityValue(selectedName)
+        .accessibilityIdentifier(compact ? "recording.vehicle" : "shell.vehicle")
+        .task(id: vehiclePhotoPrefetchID) {
+            await VehiclePhotoStore.shared.prefetch(vehicles: vehicles)
+        }
+    }
+
+    private var menuControl: some View {
         Menu {
+            vehicleMenuButtons
+        } label: {
+            pickerLabel
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var toolbarControl: some View {
+        Button {
+            showsVehicleList = true
+        } label: {
+            pickerLabel
+        }
+        .buttonStyle(.glassPlainHit)
+        .popover(isPresented: $showsVehicleList, arrowEdge: .top) {
+            vehicleList
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground {
+                    AtmosphericBackground(style: .full)
+                }
+        }
+    }
+
+    private var pickerLabel: some View {
+        HStack(spacing: 5) {
+            VehicleAvatarView(
+                systemImage: VehicleIconOption.default.rawValue,
+                photoFileName: selectedVehicle?.photoFileName,
+                size: avatarSize,
+                cornerRadius: avatarSize * 0.28,
+                isElectricAccent: selectedVehicle?.fuelType == .electric,
+                symbolColor: compact ? .white : nil,
+                showsSymbolPlate: false,
+                symbolFitsFrame: true
+            )
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.bold))
+        }
+        .foregroundStyle(compact ? Color.white.opacity(0.9) : shellPalette.tintColor(for: colorScheme))
+        .padding(.horizontal, compact ? 4 : 6)
+        .padding(.vertical, compact ? 2 : 4)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var vehicleMenuButtons: some View {
+        ForEach(sortedVehicles) { vehicle in
+            Button {
+                onSelect(vehicle.id)
+                MilehoundHaptics.selection()
+            } label: {
+                if vehicle.id == selectedVehicleID {
+                    Label(vehicle.name, systemImage: "checkmark")
+                } else {
+                    Text(vehicle.name)
+                }
+            }
+        }
+    }
+
+    private var vehicleList: some View {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(sortedVehicles) { vehicle in
                 Button {
                     onSelect(vehicle.id)
                     MilehoundHaptics.selection()
+                    showsVehicleList = false
                 } label: {
-                    if vehicle.id == selectedVehicleID {
-                        Label(vehicle.name, systemImage: "checkmark")
-                    } else {
+                    HStack(spacing: 12) {
                         Text(vehicle.name)
+                        Spacer(minLength: 12)
+                        if vehicle.id == selectedVehicleID {
+                            Image(systemName: "checkmark")
+                        }
                     }
+                    .foregroundStyle(shellPalette.tintColor(for: colorScheme))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-        } label: {
-            HStack(spacing: 5) {
-                VehicleAvatarView(
-                    systemImage: VehicleIconOption.default.rawValue,
-                    photoFileName: selectedVehicle?.photoFileName,
-                    size: avatarSize,
-                    cornerRadius: avatarSize * 0.28,
-                    isElectricAccent: selectedVehicle?.fuelType == .electric,
-                    symbolColor: compact ? .white : nil,
-                    showsSymbolPlate: false,
-                    symbolFitsFrame: true
-                )
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-            }
-            .foregroundStyle(compact ? Color.white.opacity(0.9) : shellPalette.tintColor(for: colorScheme))
-            .padding(.horizontal, compact ? 4 : 6)
-            .padding(.vertical, compact ? 2 : 4)
-            .contentShape(Rectangle())
         }
-        .accessibilityLabel(L10n.string("recording.vehicle.accessibility"))
-        .accessibilityValue(selectedName)
-        .task(id: vehiclePhotoPrefetchID) {
-            await VehiclePhotoStore.shared.prefetch(vehicles: vehicles)
-        }
+        .padding(.vertical, 6)
+        .frame(minWidth: 200)
     }
 }
 

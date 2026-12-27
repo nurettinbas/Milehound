@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Year-in-review aggregation. Rollups + expenses only — never fetches `Trip`.
+/// Year totals for the first Recap card. Rollups + expenses only — never fetches `Trip`.
 @ModelActor
 actor StatsYearAwardsLoader {
     private static let maxCacheEntries = 4
@@ -41,85 +41,44 @@ actor StatsYearAwardsLoader {
         }
     }
 
-    private func build(_ request: StatsYearAwardsRequest) -> StatsYearAwardsSnapshot {
+    private func build(_ request: StatsYearAwardsRequest, now: Date = Date()) -> StatsYearAwardsSnapshot {
         let calendar = Calendar.current
         let interval = StatsViewModel.calendarYearInterval(year: request.year, calendar: calendar)
-        let lowerBound = calendar.startOfDay(for: interval.start)
-        let upperBound = interval.end
-
-        let rollups = fetchRollups(from: lowerBound, to: upperBound)
-        var totalDistance = 0.0
-        var nightMeters = 0.0
-        var trackedMeters = 0.0
         var dayDistance: [Date: Double] = [:]
         var monthDistance: [Date: Double] = [:]
+        var snapshot = StatsYearAwardsSnapshot(year: request.year)
 
-        for rollup in rollups {
-            totalDistance += rollup.distanceMeters
-            nightMeters += rollup.nightDistanceMeters
-            trackedMeters += rollup.trackedDistanceMeters
-            let day = calendar.startOfDay(for: rollup.dayStart)
-            dayDistance[day, default: 0] += rollup.distanceMeters
-            let month = calendar.date(
-                from: calendar.dateComponents([.year, .month], from: rollup.dayStart)
-            ) ?? rollup.dayStart
+        for rollup in fetchRollups(from: interval.start, to: interval.end) {
+            snapshot.totalDistanceMeters += rollup.distanceMeters
+            snapshot.tripCount += rollup.tripCount
+            snapshot.duration += rollup.duration
+            guard rollup.distanceMeters > 0 else { continue }
+            dayDistance[calendar.startOfDay(for: rollup.dayStart), default: 0] += rollup.distanceMeters
+            let month = calendar.dateInterval(of: .month, for: rollup.dayStart)?.start ?? rollup.dayStart
             monthDistance[month, default: 0] += rollup.distanceMeters
         }
-
-        let busiest = dayDistance.max { lhs, rhs in
-            if lhs.value != rhs.value { return lhs.value < rhs.value }
-            return lhs.key < rhs.key
-        }
-
-        let monthlyDistances = monthDistance.keys.sorted().map { month in
+        snapshot.activeDays = dayDistance.count
+        snapshot.busiestDayMeters = dayDistance.values.max() ?? 0
+        snapshot.monthlyDistances = monthDistance.keys.sorted().map { month in
             StatsYearMonthlyDistance(monthStart: month, distanceMeters: monthDistance[month] ?? 0)
         }
+        snapshot.totalExpenses = fetchExpenses(from: interval.start, to: interval.end).reduce(0) { $0 + $1.amount }
 
-        let nightRatio = trackedMeters > 0 ? nightMeters / trackedMeters : 0
-
-        var vehicleTotals: [String: (name: String, amount: Double)] = [:]
-        var monthExpense: [Date: Double] = [:]
-        let expenses = fetchExpenses(from: lowerBound, to: upperBound)
-        for expense in expenses {
-            let vehicleKey = expense.vehicle?.id.uuidString ?? VehicleExpenseShare.unassignedID
-            let vehicleName = expense.vehicle?.name ?? ""
-            let existing = vehicleTotals[vehicleKey]
-            vehicleTotals[vehicleKey] = (
-                name: existing?.name.isEmpty == false ? existing!.name : vehicleName,
-                amount: (existing?.amount ?? 0) + expense.amount
-            )
-            let month = calendar.date(
-                from: calendar.dateComponents([.year, .month], from: expense.occurredAt)
-            ) ?? expense.occurredAt
-            monthExpense[month, default: 0] += expense.amount
+        let previous = StatsViewModel.calendarYearInterval(year: request.year - 1, calendar: calendar)
+        var previousEnd = previous.end
+        if interval.contains(now),
+           let sameDay = calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: now)),
+           let dayAfter = calendar.date(byAdding: .day, value: 1, to: sameDay) {
+            previousEnd = min(previous.end, dayAfter)
         }
-
-        let topVehicle = vehicleTotals.max { lhs, rhs in
-            if lhs.value.amount != rhs.value.amount { return lhs.value.amount < rhs.value.amount }
-            return lhs.key.localizedStandardCompare(rhs.key) == .orderedAscending
-        }
-        let topMonth = monthExpense.max { lhs, rhs in
-            if lhs.value != rhs.value { return lhs.value < rhs.value }
-            return lhs.key < rhs.key
-        }
-
-        return StatsYearAwardsSnapshot(
-            year: request.year,
-            totalDistanceMeters: totalDistance,
-            nightRatio: nightRatio,
-            busiestDay: busiest?.key,
-            busiestDayMeters: busiest?.value ?? 0,
-            monthlyDistances: monthlyDistances,
-            mostExpensiveVehicleName: topVehicle?.value.name ?? "",
-            mostExpensiveVehicleAmount: topVehicle?.value.amount ?? 0,
-            mostExpensiveMonthStart: topMonth?.key,
-            mostExpensiveMonthAmount: topMonth?.value ?? 0
-        )
+        snapshot.previousDistanceMeters = fetchRollups(from: previous.start, to: previousEnd)
+            .reduce(0) { $0 + $1.distanceMeters }
+        return snapshot
     }
 
     private func fetchRollups(from lowerBound: Date, to upperBound: Date) -> [TripDailyRollup] {
         let descriptor = FetchDescriptor<TripDailyRollup>(
-            predicate: #Predicate { $0.dayStart >= lowerBound && $0.dayStart <= upperBound },
+            predicate: #Predicate { $0.dayStart >= lowerBound && $0.dayStart < upperBound },
             sortBy: [SortDescriptor(\.dayStart, order: .forward)]
         )
         return (try? modelContext.fetch(descriptor)) ?? []

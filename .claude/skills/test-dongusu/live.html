@@ -1,0 +1,63 @@
+<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Milehound ilerleme</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f5f7;--c:#fff;--t:#1d1d1f;--m:#6e6e73;--r:#e3e3e8;--a:#0a6cff;--g:#23854a;--e:#cf3036}
+@media(prefers-color-scheme:dark){:root{--bg:#0f0f11;--c:#1c1c1f;--t:#f5f5f7;--m:#a1a1a6;--r:#333338;--a:#4a95ff;--g:#46b872;--e:#ff6369}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--t);font:16px/1.45 -apple-system,sans-serif}
+main{width:min(680px,86vw);background:var(--c);border-radius:22px;padding:0 34px 20px;margin:24px 0}
+h1{font-size:17px;margin:0 0 14px;font-weight:600}
+#p{font-size:88px;font-weight:600;letter-spacing:-.03em;line-height:1}
+#p,#eta,.n{font-variant-numeric:tabular-nums}
+#eta{margin:8px 0 20px}
+.bar{height:14px;border-radius:7px;background:var(--r);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:7px;background:var(--a);transition:width .4s ease-out}
+li.done .bar i,main.done header .bar i{background:var(--g)}li.bad .bar i,main.bad header .bar i{background:var(--e)}
+#s{color:var(--m);font-size:14px;margin:12px 0 0;min-height:20px}
+ol{margin:8px 0 0;padding:0;list-style:none}
+li{display:grid;grid-template-columns:104px 1fr;gap:0 18px;padding:18px 0;border-top:1px solid var(--r)}
+.q{font-size:38px;font-weight:600;letter-spacing:-.03em;line-height:1;font-variant-numeric:tabular-nums;padding-top:2px}
+li.run .q{color:var(--a)}li.done .q{color:var(--g)}li.bad .q{color:var(--e)}
+.h{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.h b{font-weight:600}
+header{position:sticky;top:0;z-index:1;background:var(--c);border-radius:22px;padding:34px 0 14px}
+.bar i{position:relative;overflow:hidden}
+li.run .bar i::after,main.run header .bar i::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);transform:translateX(-100%);animation:flow 2.2s ease-in-out infinite}
+@keyframes flow{to{transform:translateX(100%)}}
+@media(prefers-reduced-motion:reduce){.bar i,.bar i::after{animation:none!important;transition:none}}
+@media(max-width:560px){li{grid-template-columns:76px 1fr}.q{font-size:28px}}
+.d,.n{color:var(--m);font-size:14px}.d{overflow-wrap:anywhere}
+li .bar{height:8px;margin:8px 0}.wait{color:var(--m)}
+.x{color:var(--e);font-size:14px;overflow-wrap:anywhere}
+</style>
+<main id="m"><header><h1>Toplam ilerleme</h1><div id="p">%0</div><div id="eta"></div><div class="bar"><i id="f"></i></div><p id="s"></p></header><ol id="l"></ol></main>
+<script>
+let d=null;const rows=[];window.set=x=>d=x;
+const $=i=>document.getElementById(i),mm=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),z=String(s%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+z:m+':'+z};
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+// Yarım saniyede bir çağrılır: çok küçük değişimde geçişi yeniden başlatma, yoksa çubuk yerinde sayar.
+const fill=(e,v)=>{if(e.v!=null&&Math.abs(e.v-v)<.15&&v<100)return;if(e.v==null){e.style.transition='none';e.style.width=v+'%';e.offsetWidth;e.style.transition=''}else e.style.width=v+'%';e.v=v};
+const cls=s=>s=='done'?'done':s=='bad'||s=='failed'?'bad':s;
+function poll(){const s=document.createElement('script');s.src='status.js?'+Date.now();s.onload=s.onerror=()=>s.remove();document.body.append(s)}
+poll();setInterval(poll,2000);
+setInterval(()=>{if(!d)return;
+ const now=Date.now()/1000,age=now-d.at,end=d.state=='done'||d.state=='failed',lost=!end&&d.active&&age>30,g=Math.min(age,30);
+ const p=end?d.pct:Math.min(99,100*(d.el+g)/Math.max(1,d.el+d.left));
+ $('p').textContent='%'+Math.floor(p);fill($('f'),p);document.title='%'+Math.floor(p)+' Milehound';
+ $('eta').textContent=end?mm(d.el)+' sürdü':mm(d.el+age)+' geçti · yaklaşık '+mm(d.left-g)+' kaldı · toplam ~'+mm(d.el+d.left);
+ const errs=d.stages.reduce((n,x)=>n+x.fails.length,0),fin=d.stages.filter(x=>x.state=='done'||x.state=='failed').length;
+ $('s').textContent=lost?'Gösterge '+Math.round(age)+' saniyedir güncellenmiyor':d.state=='done'?'Hepsi tamam':d.state=='failed'?'Hatayla bitti':fin+'/'+d.stages.length+' adım bitti · '+(errs?errs+' hata çıktı':'hata yok')+(d.active?'':' · sıradaki adım hazırlanıyor');
+ $('m').className=lost?'bad':cls(d.state);
+ const clock=t=>new Date(t*1000).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'});
+ let at=d.at,q=0;const starts=d.stages.map(x=>{const s=at;if(x.state=='wait')at+=x.est;else if(x.state!='done'&&x.state!='failed')at+=x.left??Math.max(30,x.est-(d.at-x.start));return clock(s)});
+ // Çubuklar yerinde kalır; yalnız metin değişince satırın yazıları yenilenir, dolma akıcı sürer.
+ d.stages.forEach((x,j)=>{let w=rows[j];if(!w||w.name!=x.name){const li=el('li'),pc=el('div','q'),box=el('div'),h=el('div','h'),b=el('div','bar'),i=el('i'),t=el('div');
+   b.append(i);box.append(h,b,t);li.append(pc,box);w={name:x.name,li,pc,h,i,t,key:''};if(rows[j])rows[j].li.replaceWith(li);else $('l').append(li);rows[j]=w}
+  const wait=x.state=='wait',over=x.state=='done'||x.state=='failed';if(wait)q++;
+  const v=over||wait||!x.left?x.pct:Math.min(99,x.pct+(100-x.pct)*g/(x.left+g+1));
+  w.li.className=cls(x.state);w.pc.textContent='%'+Math.floor(v);fill(w.i,v);
+  const k=JSON.stringify([x,starts[j],q]);if(k==w.key)return;w.key=k;
+  w.h.replaceChildren(el('b','',x.name),el('span','n',wait?'bekliyor · kuyrukta '+q+'. sıra':x.state=='done'?'bitti · '+mm(x.end-x.start):x.state=='failed'?'hatayla bitti':x.left==null?'çalışıyor':'~'+mm(x.left)+' kaldı'));
+  const z=[];if(wait){if(x.about)z.push(el('div','d',x.about));z.push(el('div','n','Tahmini süre ~'+mm(x.est)+' · '+starts[j]+' civarı başlar'))}
+  else{if(x.what)z.push(el('div','d',x.what));if(x.note)z.push(el('div','d',x.note));x.fails.forEach(f=>z.push(el('div','x',f)))}
+  w.t.replaceChildren(...z)});
+ rows.splice(d.stages.length).forEach(w=>w.li.remove());
+},500);
+</script></html>

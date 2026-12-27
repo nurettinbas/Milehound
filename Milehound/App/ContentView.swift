@@ -4,6 +4,7 @@ import UIKit
 import os
 
 struct ContentView: View {
+    @Environment(\.modelContext) private var modelContext
     @Environment(AppLockService.self) private var appLockService
     @Environment(TripRecordingService.self) private var tripRecordingService
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -296,9 +297,25 @@ struct ContentView: View {
             }
         } else {
             LaunchIntroSession.shared.markSkipped()
+            openPendingTripBeforeMount()
             contentMounted = true
             launchIntroSettled = true
         }
+    }
+
+    /// A tapped notification's trip goes on the stack before the tabs exist, so the list never
+    /// shows first. Anything but a finished trip stays pending for the list to handle.
+    private func openPendingTripBeforeMount() {
+        guard !contentMounted, tabSelection.pendingTripOpensInstantly,
+              let id = tabSelection.pendingTripID,
+              case .finished(let trip) = TripDeepLinkResolver.resolve(
+                  tripID: id,
+                  in: modelContext,
+                  activeTripID: tripRecordingService.activeTripID
+              )
+        else { return }
+        _ = tabSelection.consumePendingTripID()
+        tabSelection.showFinishedTrip(trip, instantly: true)
     }
 
     private var hasPendingRecordingRequest: Bool {
@@ -317,6 +334,7 @@ struct ContentView: View {
             LaunchIntroSession.shared.markSkipped()
         }
         contentSettleScale = 1
+        openPendingTripBeforeMount()
         contentMounted = true
         launchIntroPlays = false
         launchIntroSettled = true

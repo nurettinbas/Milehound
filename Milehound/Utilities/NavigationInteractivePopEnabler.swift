@@ -10,12 +10,17 @@ import UIKit
 /// their delegate breaks the content pop. The vehicle screen therefore keeps the system
 /// back button until there are unsaved edits, and only then installs this with
 /// `disabled: true`. On iOS 26 it only disables the system pop gestures — it does not
-/// replace their delegate.
+/// replace their delegate. The exception is `restoresEdgePopWithHiddenBack`: map details
+/// that hide the back for the glass circle take over the edge-pop delegate only.
 struct NavigationInteractivePopEnabler: UIViewControllerRepresentable {
     var disabled: Bool = false
+    /// iOS 26 map details (trip, travel) hide the system back for the glass circle, which
+    /// turns the edge swipe off. This takes over only the edge-pop delegate so the swipe
+    /// from the screen edge pops again. The full-screen content pop is left alone.
+    var restoresEdgePopWithHiddenBack: Bool = false
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(disabled: disabled)
+        Coordinator(disabled: disabled, restoresEdgePopWithHiddenBack: restoresEdgePopWithHiddenBack)
     }
 
     func makeUIViewController(context: Context) -> Controller {
@@ -26,6 +31,7 @@ struct NavigationInteractivePopEnabler: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: Controller, context: Context) {
         context.coordinator.disabled = disabled
+        context.coordinator.restoresEdgePopWithHiddenBack = restoresEdgePopWithHiddenBack
         uiViewController.coordinator = context.coordinator
         uiViewController.attachInteractivePopIfNeeded()
     }
@@ -60,20 +66,22 @@ struct NavigationInteractivePopEnabler: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var disabled: Bool
+        var restoresEdgePopWithHiddenBack: Bool
         private weak var navigationController: UINavigationController?
         private weak var installedGesture: UIGestureRecognizer?
         /// Gesture callbacks are not MainActor-isolated. The pointer is only swapped on the main thread.
         nonisolated(unsafe) private weak var originalDelegate: UIGestureRecognizerDelegate?
 
-        init(disabled: Bool) {
+        init(disabled: Bool, restoresEdgePopWithHiddenBack: Bool = false) {
             self.disabled = disabled
+            self.restoresEdgePopWithHiddenBack = restoresEdgePopWithHiddenBack
         }
 
         func attach(to navigationController: UINavigationController) {
             self.navigationController = navigationController
             if #available(iOS 26.0, *) {
                 applySystemEnabled(on: navigationController)
-                return
+                guard restoresEdgePopWithHiddenBack else { return }
             }
             guard let gesture = navigationController.interactivePopGestureRecognizer else { return }
             let canPop = !disabled && navigationController.viewControllers.count > 1
@@ -102,6 +110,11 @@ struct NavigationInteractivePopEnabler: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             let canPop = !disabled && (navigationController?.viewControllers.count ?? 0) > 1
             guard canPop else { return false }
+            if #available(iOS 26.0, *), restoresEdgePopWithHiddenBack {
+                // The system delegate refuses while the back button is hidden. Only guard
+                // against starting a second pop mid-transition.
+                return navigationController?.transitionCoordinator == nil
+            }
             return originalDelegate?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
         }
 

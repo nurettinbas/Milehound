@@ -118,6 +118,40 @@ final class OdometerUnitTests: XCTestCase {
         XCTAssertFalse(candidates.contains { $0.value == 27_494 })
     }
 
+    /// Night cluster: every full-photo pass read "192182 km"; the close-up gave the point back.
+    func testCloseUpPointReplacesTheTenTimesReading() {
+        let candidates = DisplayReadingParser.odometerCandidates([
+            line("120x 192182 km PRNDS", x: 0.264, y: 0.602, width: 0.260, height: 0.016),
+            line("324 km", x: 0.65, y: 0.604, width: 0.06, height: 0.015),
+            line("19218.2 KM", x: 0.313, y: 0.602, width: 0.074, height: 0.016),
+        ], imageAspect: 0.75)
+        XCTAssertEqual(candidates.first?.value, 19_218)
+        XCTAssertFalse(candidates.contains { $0.value == 192_182 })
+    }
+
+    func testCloseUpOnlyRestoresThePointOfTheSameDigits() {
+        XCTAssertEqual(DisplayReadingParser.tenthsReading(of: "192182", in: "•120°c 19218.2 km"), "19218.2 KM")
+        XCTAssertEqual(DisplayReadingParser.tenthsReading(of: "192182", in: "19218,2 km"), "19218,2 KM")
+        XCTAssertEqual(DisplayReadingParser.tenthsReading(of: "15002", in: "1500.2 mi"), "1500.2 MI")
+        XCTAssertNil(DisplayReadingParser.tenthsReading(of: "192182", in: "192182 km"), "No point: a real six-digit reading")
+        XCTAssertNil(DisplayReadingParser.tenthsReading(of: "192182", in: "19213.2 km"), "Other digits")
+        XCTAssertNil(DisplayReadingParser.tenthsReading(of: "192182", in: "192.182 km"), "Thousands, not a tenth")
+    }
+
+    func testTemperatureOnTheSameLineDoesNotHideTheOdometer() {
+        for text in ["-12.0°C 19218.2 km", "-120° 19218.2 km", "19218.2 km 12 °C"] {
+            XCTAssertEqual(DisplayReadingParser.odometerCandidates([line(text)]).map(\.value), [19_218], text)
+        }
+        XCTAssertTrue(DisplayReadingParser.odometerCandidates([line("120°C"), line("-12.0 °C")]).isEmpty)
+    }
+
+    func testPercentSignOnTheSameLineDoesNotHideTheOdometer() {
+        for text in ["+120x 19218.2 km ($ % Y PRNDS", "19218.2 km 80%", "%80 19218.2 km"] {
+            XCTAssertEqual(first([line(text)])?.value, 19_218, text)
+        }
+        XCTAssertTrue(DisplayReadingParser.odometerCandidates([line("100%"), line("%100"), line("100 %")]).isEmpty)
+    }
+
     func testTotalLabelDecidesBetweenSeveralKilometreValues() {
         let candidates = DisplayReadingParser.odometerCandidates([
             line("RNG", x: 0.1, y: 0.1, width: 0.06, height: 0.03),

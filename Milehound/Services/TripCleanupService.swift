@@ -11,7 +11,7 @@ enum TripCleanupService {
             TravelJournalTotals.handleTripDeletion(trip, in: context)
             let successor = TripFuelDependencyService.successor(of: trip, in: context)
             TripRollupService.remove(trip, in: context)
-            VehicleOdometerService.tripRemoved(trip, in: context)
+            // The odometer keeps these kilometres: only the history is deleted, the car still drove them.
             context.delete(trip)
             if let successor {
                 TripFuelDependencyService.recompute(successor, in: context)

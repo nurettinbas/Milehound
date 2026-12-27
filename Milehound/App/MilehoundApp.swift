@@ -13,6 +13,7 @@ final class AppRuntime {
     private var network: NetworkMonitor?
     private var didRecordingBootstrap = false
     private var didFullBootstrap = false
+    private var foregroundUpkeepTask: Task<Void, Never>?
 
     init() {}
 
@@ -125,11 +126,6 @@ final class AppRuntime {
         CategorySeeder.seedIfNeeded(in: container.mainContext)
         VehiclePairingService.seedDefaultVehicleIfNeeded(in: container.mainContext)
         VehicleCareSummaryStore.shared.refresh(in: container.mainContext)
-        if !UITestSupport.isEnabled {
-            VehicleCareNotificationScheduler.rescheduleAll(in: container.mainContext)
-            RecapNotificationScheduler.reschedule(in: container.mainContext)
-            TripStore.syncWidgetWeekDistance(in: container.mainContext)
-        }
         TripRecoveryService.finalizeStaleOrphans(in: container.mainContext)
         if !UITestSupport.isEnabled {
             TripRecoveryService.scheduleOrphanStaleNotifications(
@@ -141,6 +137,7 @@ final class AppRuntime {
         networkMonitor.onConnected = { [weak self] in
             guard let self else { return }
             Task { @MainActor in
+                await TripOpenGate.shared.waitUntilSettled()
                 await self.geocodingRetryService.retryPendingTrips(in: container.mainContext)
             }
         }
@@ -154,6 +151,9 @@ final class AppRuntime {
 
         guard !UITestSupport.isEnabled else { return }
         Task(priority: .utility) { @MainActor in
+            await TripOpenGate.shared.waitUntilSettled()
+            VehicleCareNotificationScheduler.rescheduleAll(in: container.mainContext)
+            RecapNotificationScheduler.reschedule(in: container.mainContext)
             // Avg-fuel journal totals don't depend on GPS-derived estimates, so rewrite them first.
             TravelJournalTotals.refreshAvgFuelTotalsIfNeeded(in: container.mainContext)
             // Order matters: rollups read the derived night-distance split, so they are built
@@ -165,7 +165,27 @@ final class AppRuntime {
             )
             await TripRollupService.rebuildIfNeeded(container: container)
             await PremiumDerivedMaintenance.rebuildIfNeeded(container: container)
+            await RecapTabSessionCache.prewarm(container: container)
             TripStore.syncWidgetWeekDistance(in: container.mainContext)
+        }
+    }
+
+    /// Upkeep on every return to the foreground. Waits for a trip a notification is opening.
+    func scheduleForegroundUpkeep(container: ModelContainer) {
+        guard !UITestSupport.isEnabled else { return }
+        foregroundUpkeepTask?.cancel()
+        foregroundUpkeepTask = Task { @MainActor in
+            await TripOpenGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            let context = container.mainContext
+            if !TripRecordingService.sessionIsActive {
+                VehicleCareNotificationScheduler.evaluateKmReminders(in: context)
+            }
+            WeeklyDigestNotificationScheduler.reschedule(in: context)
+            TripStore.syncWidgetWeekDistance(in: context)
+            WidgetCenter.shared.reloadTimelines(ofKind: "MilehoundLockScreenWidget")
+            WidgetCenter.shared.reloadTimelines(ofKind: "MilehoundWidget")
+            await geocodingRetryService.retryPendingTrips(in: context)
         }
     }
 
@@ -319,20 +339,9 @@ struct MilehoundApp: App {
             runtime.processPendingRecordingRequests()
             AppNotificationStore.shared.reload()
             runtime.resumeMonitoringIfNeeded()
-            if !UITestSupport.isEnabled, !TripRecordingService.sessionIsActive {
-                VehicleCareNotificationScheduler.evaluateKmReminders(in: modelContainer.mainContext)
-            }
-            if !UITestSupport.isEnabled {
-                WeeklyDigestNotificationScheduler.reschedule(in: modelContainer.mainContext)
-            }
-            refreshLockScreenWidgetStats()
+            runtime.scheduleForegroundUpkeep(container: modelContainer)
             IntelligenceCategoryFallback.schedulePass(container: modelContainer)
             TripTitlePass.schedulePass(container: modelContainer)
-            if !UITestSupport.isEnabled {
-                Task { @MainActor in
-                    await runtime.geocodingRetryService.retryPendingTrips(in: modelContainer.mainContext)
-                }
-            }
             if AppSettings.shared.appLockEnabled, didEnterBackground {
                 runtime.appLockService.lock()
                 Task { @MainActor in
@@ -342,12 +351,5 @@ struct MilehoundApp: App {
         default:
             break
         }
-    }
-
-    private func refreshLockScreenWidgetStats() {
-        guard !UITestSupport.isEnabled else { return }
-        TripStore.syncWidgetWeekDistance(in: modelContainer.mainContext)
-        WidgetCenter.shared.reloadTimelines(ofKind: "MilehoundLockScreenWidget")
-        WidgetCenter.shared.reloadTimelines(ofKind: "MilehoundWidget")
     }
 }

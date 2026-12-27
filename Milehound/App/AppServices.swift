@@ -15,6 +15,9 @@ enum AppServices {
         }
         UITestSupport.configureAppIfNeeded()
         UITestSupport.seedSampleTripIfNeeded(container: container)
+        #if DEBUG
+        RecapDemoSupport.prepareIfNeeded(container: container)
+        #endif
         return container
     }()
     static let runtime = AppRuntime()

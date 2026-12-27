@@ -31,6 +31,26 @@ final class SevenSegmentParsingTests: XCTestCase {
         XCTAssertEqual(candidates.first?.value, 2_585)
     }
 
+    func testLoneOneAfterADigitGroupJoins() {
+        XCTAssertEqual(DisplayReadingParser.joiningSplitOnes("282 1-"), "2821-")
+        XCTAssertEqual(DisplayReadingParser.joiningSplitOnes("282 I"), "2821")
+        XCTAssertEqual(DisplayReadingParser.joiningSplitOnes("282 14"), "282 14", "Only a lone 1")
+        XCTAssertEqual(DisplayReadingParser.joiningSplitOnes("TRIP I"), "TRIP I", "Words stay words")
+    }
+
+    /// Vespa cluster showing 2821 km: the narrow segment "1" sits apart, so every pass printed "… 1-".
+    func testSplitTrailingOneReadsAsOneNumber() {
+        let candidates = DisplayReadingParser.odometerCandidates([
+            ReceiptTextLine(text: "12:0", box: CGRect(x: 0.358, y: 0.403, width: 0.128, height: 0.059), source: .accurate),
+            ReceiptTextLine(text: "12;0 1", box: CGRect(x: 0.366, y: 0.402, width: 0.148, height: 0.056), source: .fast),
+            ReceiptTextLine(text: "202 1-", box: CGRect(x: 0.551, y: 0.412, width: 0.132, height: 0.041), source: .fast),
+            ReceiptTextLine(text: "282 1-", box: CGRect(x: 0.551, y: 0.411, width: 0.131, height: 0.042), source: .fast),
+        ], imageAspect: 0.75)
+        XCTAssertEqual(candidates.first?.value, 2_821)
+        XCTAssertEqual(candidates.dropFirst().first?.value, 2_021, "A dim middle segment: 8 read as 0")
+        XCTAssertTrue(candidates.contains { $0.value == 282 }, "The split reading stays a choice")
+    }
+
     func testValueUnderTotalLabelWinsOverAClockMisread() {
         let candidates = DisplayReadingParser.odometerCandidates([
             line("1849", x: 0.45, y: 0.15, height: 0.07),
@@ -107,5 +127,7 @@ final class SevenSegmentPhotoTests: XCTestCase {
     func testDigitalClusterReadsTotal() async throws {
         let result = try await read("digital-cluster-2749.png")
         XCTAssertEqual(result.candidates.first?.value, 2_749, "Lines: \(result.lines)")
+        XCTAssertTrue(result.lines.contains("2749.4 KM") || result.lines.last == "2749.4", "The close-up saw the point: \(result.lines)")
+        XCTAssertFalse(result.candidates.contains { $0.value == 27_494 }, "Lines: \(result.lines)")
     }
 }

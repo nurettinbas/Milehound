@@ -121,6 +121,8 @@ struct TripDetailView: View {
     @Environment(\.isPresented) private var isPresented
     @Bindable private var sideColumnChrome = SideColumnChromeState.shared
     @State private var widePanelCollapsed = false
+    /// One claim per appearance. A second onAppear must not leave the list header cleared.
+    @State private var claimedBareHeader = false
 
     /// Same title as the list row, Siri, and Spotlight.
     private var displayTitle: String {
@@ -175,6 +177,13 @@ struct TripDetailView: View {
         }
         .onAppear {
             beginTripDetailSession()
+            if tripDetailRegion == .automatic {
+                sideColumnChrome.setTripDetailOwnsBell(true)
+                if !claimedBareHeader {
+                    claimedBareHeader = true
+                    sideColumnChrome.setMapDetailBareHeader(true)
+                }
+            }
         }
         .tripOnscreenActivity(tripID: trip.id, title: displayTitle)
         .onChange(of: trip.id) { oldID, newID in
@@ -200,6 +209,14 @@ struct TripDetailView: View {
         .onDisappear {
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
             DevLog.shared.log(.tripDetail, "disappear trip=\(trip.id.uuidString.prefix(8))")
+            TripOpenGate.shared.finish(trip.id)
+            if tripDetailRegion == .automatic {
+                sideColumnChrome.setTripDetailOwnsBell(false)
+                if claimedBareHeader {
+                    claimedBareHeader = false
+                    sideColumnChrome.setMapDetailBareHeader(false)
+                }
+            }
         }
     }
 
@@ -535,13 +552,22 @@ struct TripDetailView: View {
         let showsToolbarBell = !sideColumnChrome.drawsStatusCapsule
         if tripDetailRegion == .automatic {
             content
+        .glassNavigationChrome()
+        .glassMapTopEdgeHidden()
         .navigationTitle(L10n.tripDetailTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .background(NavigationDismissProbe(onDidPop: endTripDetailSession))
-        .modifier(TripDetailPushedBack(isPushed: isPresented, action: dismiss.callAsFunction))
+        .mapDetailGlassBack(
+            isPushed: isPresented,
+            identifier: "tripDetail.back",
+            action: popTripDetail
+        )
         .toolbar {
-            GlassToolbarNavTitleItem(title: L10n.tripDetailTitle)
+            GlassToolbarNavTitleItem(
+                title: L10n.tripDetailTitle,
+                horizontalOffset: splitMapTitleOffset
+            )
             ToolbarItem(placement: .topBarTrailing) {
                 // The card slides away wherever it rests on a full-screen map (portrait
                 // phone, upright Duo, landscape phone and closed cover). Split, side-panel
@@ -710,6 +736,34 @@ struct TripDetailView: View {
         }
     }
 
+    /// The bar centers "Trip" on the whole window. On the landscape split the map is
+    /// only the trailing pane, so the word lands on the seam. Shift it to the map center.
+    private var splitMapTitleOffset: CGFloat {
+        guard tripDetailRegion == .automatic, layout.tripDetailStyle == .split else { return 0 }
+        let width = layout.size.width
+        guard width > 1 else { return 0 }
+        let leading: CGFloat
+        if layout.layoutClass == .duoOpen, layout.isLandscape {
+            leading = layout.hingeFrame().maxX
+        } else {
+            leading = width * 0.5
+        }
+        let mapCenter = leading + max(0, width - leading) / 2
+        let delta = mapCenter - width / 2
+        return layoutDirection == .rightToLeft ? -delta : delta
+    }
+
+    /// Pops this trip off `tripsPath`. `dismiss()` on a landscape detail can tear down
+    /// the window instead of the page.
+    private func popTripDetail() {
+        let tabs = TabSelection.shared
+        guard !tabs.tripsPath.isEmpty else {
+            dismiss()
+            return
+        }
+        tabs.tripsPath.removeLast()
+    }
+
     private func endTripDetailSession() {
         DevLog.shared.log(.tripDetail, "popped trip=\(trip.id.uuidString.prefix(8))")
         logTripDetailDiagnostics(context: "disappear")
@@ -771,6 +825,7 @@ struct TripDetailView: View {
 
         if !plan.shouldAnimate || TripDetailRevealSession.hasCompleted(trip.id) {
             finishDetailRevealInstant()
+            TripOpenGate.shared.finish(trip.id)
             logTripDetailDiagnostics(context: "appear instant")
         } else {
             startDetailReveal(plan: plan)
@@ -860,6 +915,7 @@ struct TripDetailView: View {
         withAnimation(MilehoundMotion.pinPop) {
             endPinVisible = true
         }
+        TripOpenGate.shared.finish(trip.id)
     }
 
     private static func smoothstep(_ t: Double) -> Double {
@@ -1653,72 +1709,4 @@ struct SpeedChartRouteCanvas: View {
     }
     .modelContainer(PreviewData.shared.container)
     .environment(NetworkMonitor.shared)
-}
-
-/// Back control for a pushed trip detail. iOS 26 keeps the system button; older systems
-/// get the glass circle. At the root of a standalone pane the host draws the chevron, so
-/// adding the circle there would show a second, dead back button.
-///
-/// `isPushed` settles only after the push, so it must never change the view's structure:
-/// rebuilding the content would remove `NavigationDismissProbe` from its parent, which
-/// reads as a pop and ends the trip session. Only leaf values follow it here.
-private struct TripDetailPushedBack: ViewModifier {
-    let isPushed: Bool
-    let action: () -> Void
-
-    @Environment(\.milehoundLayout) private var layout
-    @Bindable private var chrome = SideColumnChromeState.shared
-
-    /// Trailing side tab column whose capsule cannot hold Back (landscape book, a turn).
-    /// iOS parks the system back beside that column, and next to Share, map and bell it
-    /// falls into the "…" overflow. A leading glass back stays visible instead.
-    /// A leading column is the opposite: iOS parks the leading item in it, where the
-    /// system back draws as a chevron but a custom item becomes "…". It keeps the system back.
-    private var drawsLeadingBack: Bool {
-        guard isPushed, let bar = chrome.tabBarFrame,
-              SideColumnChromeResolver.isSideTabBar(bar) else { return false }
-        let window = chrome.windowSize
-        guard window.width > 1 else { return false }
-        let columnOnTrailingEdge = bar.midX > window.width / 2
-        return columnOnTrailingEdge && !chrome.parksDetailBack(layout: layout)
-    }
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            // On a side tab column (open Duo, closed cover) iOS parks the bar's back
-            // under the bell capsule; this moves it into the capsule instead.
-            content
-                .sideColumnDetailBack(hidesBarBack: drawsLeadingBack, enabled: isPushed)
-                .background {
-                    if drawsLeadingBack {
-                        NavigationInteractivePopEnabler()
-                    }
-                }
-                .toolbar {
-                    if drawsLeadingBack {
-                        ToolbarItem(placement: .topBarLeading) {
-                            GlassToolbarBackButton(action: action)
-                                .accessibilityIdentifier("tripDetail.back")
-                        }
-                        .hideSharedToolbarBackgroundIfAvailable()
-                    }
-                }
-        } else {
-            content
-                .navigationBarBackButtonHidden(isPushed)
-                .background {
-                    if isPushed {
-                        NavigationInteractivePopEnabler()
-                    }
-                }
-                .toolbar {
-                    if isPushed {
-                        ToolbarItem(placement: .topBarLeading) {
-                            GlassToolbarBackButton(action: action)
-                        }
-                        .hideSharedToolbarBackgroundIfAvailable()
-                    }
-                }
-        }
-    }
 }

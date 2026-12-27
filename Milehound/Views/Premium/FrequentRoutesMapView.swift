@@ -156,6 +156,7 @@ struct FrequentRoutesPreviewCard: View {
     var showsExpandControl: Bool = true
     var onOpen: () -> Void
     @State private var preview: UIImage?
+    @State private var isLoadingPreview = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -174,6 +175,11 @@ struct FrequentRoutesPreviewCard: View {
                         .frame(height: 88)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .accessibilityHidden(true)
+                        .transition(.opacity)
+                } else if isLoadingPreview, !aggregates.isEmpty {
+                    // Holds the map's place so the card does not grow when it lands.
+                    RecapCardSkeleton(height: 88)
+                        .frame(height: 88)
                 }
                 if let top = FrequentRouteOverlayBudget.habitCorridors(aggregates).first
                     ?? FrequentRouteOverlayBudget.topAggregates(aggregates).first {
@@ -196,7 +202,12 @@ struct FrequentRoutesPreviewCard: View {
         }
         .padding(.vertical, 4)
         .task(id: aggregates.map(\.pairKey).joined()) {
-            preview = await FrequentRoutesSnapshotCache.shared.snapshot(for: aggregates)
+            let image = await FrequentRoutesSnapshotCache.shared.snapshot(for: aggregates)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                preview = image
+                isLoadingPreview = false
+            }
         }
     }
 

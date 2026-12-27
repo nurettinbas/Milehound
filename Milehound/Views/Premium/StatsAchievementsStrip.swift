@@ -9,6 +9,7 @@ struct StatsAchievementsStrip: View {
     var onOpen: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.recapCardHasArrived) private var hasArrived
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -54,8 +55,13 @@ struct StatsAchievementsStrip: View {
             spacing: AchievementGalleryTokens.compactSpacing,
             lineSpacing: AchievementGalleryTokens.compactLineSpacing
         ) {
-            ForEach(visible) { item in
+            ForEach(Array(visible.enumerated()), id: \.element.id) { index, item in
                 AchievementBadgeView(item: item, compact: true, playsMotion: !isExpanded)
+                    .animation(MilehoundMotion.pinPop.delay(0.15 + Double(index) * 0.05)) { medal in
+                        medal
+                            .opacity(hasArrived ? 1 : 0)
+                            .scaleEffect(hasArrived ? 1 : 0.4)
+                    }
                     .accessibilityHidden(true)
             }
         }

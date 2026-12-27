@@ -32,11 +32,31 @@ Bash ile, `run_in_background: true`, `dangerouslyDisableSandbox: true` (xcodebui
 
 ```bash
 cd /Users/nurettin/Carinho && mkdir -p build/test-focus && rm -f build/test-focus/progress.log && \
+{ python3 .claude/skills/test-dongusu/live.py watch >/dev/null 2>&1 & } && \
 { PYTHONUNBUFFERED=1 python3 scripts/test_focus.py <argümanlar> ; echo "TEST_EXIT=$?" ; } \
   > build/test-focus/progress.log 2>&1
 ```
 
 Kullanıcının verdiği `DESTINATION`, `PAD_DESTINATION`, `LEGACY_DESTINATION` değerlerini komutun başına ekle.
+
+### Canlı ekran (her koşuda zorunlu)
+
+Kullanıcı, hangi test ya da iş olursa olsun tarayıcıda **tek bir toplam çubuk** görmek istiyor: toplam yüzde, geçen, kalan ve toplam süre, çıkan hata sayısı. Altında her adımın kendi detayı durur. Sormasını bekleme.
+
+| Durum | Komut (`.claude/skills/test-dongusu/live.py`) |
+|---|---|
+| Yalnız test koşusu | Başlatma komutundaki `live.py watch` yeter |
+| Birden çok adım (ölçüm + testler, derleme + UI…) | Önce `live.py plan "Hız ölçümü:1800|8 açılış" "Testler:2400|iPhone + iPad"` (ad:tahmini saniye|ne yapacağı), sonra adımları çalıştır |
+| `test_focus.py` dışındaki iş | İş sürerken en geç 20 saniyede bir `live.py set "Ad" --pct 40 --left 900 --what "..." --note "..."`; hata için `--fail "..."`; bitince `--state done` ya da `--state failed` |
+| Düşenleri yeniden koşma | `live.py watch --stage "Düşen testler"`; aynı ekrana yeni adım olarak eklenir |
+
+- `--only`, `--failed`, `--resume` dahil hiçbir koşuda ekranı atlama.
+- Sayfa: `build/test-focus/live/index.html`. Yolunu sohbete bir kez yaz.
+- Sırada ne varsa hepsini baştan plana yaz. Ekran bekleyenleri kuyruk olarak gösterir: sıra, ne yapacağı, tahmini süre, tahmini başlama saati. Uzun bir işi tek satır bırakma, anlamlı adımlara böl.
+- Yüzdeler her satırın başında büyük durur, çalışan çubukta hafif akış animasyonu vardır. `live.html` değişirse bunları koru.
+- Kalan süre tahmindir; planı ölçülmüş ya da daha önce görülmüş sürelerle kur.
+- Ekran, §2'deki sohbet satırlarının yerine geçmez; ikisi birlikte çalışır.
+- Hata ya da takılma uyarısında nedenini bul, düzelt, tek satırla bildir.
 
 ## 2. Yüzdeyi sohbete aktar (zorunlu)
 
@@ -101,7 +121,7 @@ Yeni test dosyası eklediysen çalıştırmadan önce `python3 scripts/sync_xcod
 
 | Adım | Ne |
 |------|----|
-| Başlat | `test_focus.py` arka planda → `progress.log` + `status.txt` |
+| Başlat | `test_focus.py` arka planda → `progress.log` + `status.txt`; `live.py` tarayıcıda toplam çubuğu ve adımları gösterir |
 | İzle | Monitor + `watch.sh` → her %5'te sohbete tek satır (`%`, biten/toplam, geçen, kalan) |
 | Yeşil | Tablo ver, bitir |
 | Kırmızı | Nedeni bul → düzelt → `--failed` (yarıda kaldıysa `--resume`) → düşenler yeşil olana kadar tekrarla |

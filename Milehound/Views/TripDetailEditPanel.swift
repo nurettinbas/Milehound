@@ -1355,11 +1355,7 @@ struct TripDetailEditPanel: View {
 
     private func saveEdits() {
         let previousRollup = TripRollupService.snapshot(of: trip)
-        let previousOdometer = TripOdometerSnapshot(
-            meters: trip.distanceMeters,
-            startedAt: trip.startedAt,
-            vehicleID: trip.vehicleID
-        )
+        let previousOdometer = VehicleOdometerService.snapshot(of: trip, in: modelContext)
 
         trip.note = draft.noteText.isEmpty ? nil : draft.noteText
         let titleFactsChanged = draft.selectedCategoryID != trip.categoryID

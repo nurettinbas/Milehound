@@ -1393,7 +1393,12 @@ final class TripRecordingService {
             force: force,
             vehicleSystemImage: vehicleMark.systemImage,
             vehicleSymbolScaleX: vehicleMark.symbolScaleX,
-            vehiclePhotoRevision: vehicleMark.photoRevision
+            vehiclePhotoRevision: vehicleMark.photoRevision,
+            routeCoordinates: liveBreadcrumbCoordinates,
+            routeProgress: LiveActivityRouteShape.progress(
+                totalMeters: plannedRoute.route?.distanceMeters,
+                remainingMeters: plannedRoute.remainingMeters
+            )
         )
 
         // Never reload home-screen timelines on the recording tick — the widget

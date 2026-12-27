@@ -44,9 +44,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
-        if options.notificationResponse != nil {
+        if let response = options.notificationResponse {
+            let request = response.notification.request
+            let route = Self.route(from: request.content.userInfo)
             MainActor.assumeIsolated {
                 LaunchIntroSession.shared.noteNotificationTap()
+                // Known before the first frame, so the app can open on the trip instead of the list.
+                if case .trip = route {
+                    LaunchIntroSession.shared.noteRoutedNotification(request.identifier)
+                    route.perform(fromSystem: true)
+                }
             }
         }
         if !options.urlContexts.isEmpty {
@@ -106,17 +113,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
         }
 
+        let route = Self.route(from: userInfo)
+        let requestID = response.notification.request.identifier
+        Task { @MainActor in
+            LaunchIntroSession.shared.noteNotificationTap()
+            guard !LaunchIntroSession.shared.consumeRoutedNotification(requestID) else { return }
+            route.perform(fromSystem: true)
+        }
+        completionHandler()
+    }
+
+    nonisolated private static func route(from userInfo: [AnyHashable: Any]) -> NotificationRoute {
         let action = userInfo[TripNotificationService.actionUserInfoKey] as? String
         let tripID = (userInfo[TripNotificationService.tripIDUserInfoKey] as? String)
             .flatMap(UUID.init(uuidString:))
         let target = (userInfo[TripNotificationService.targetUserInfoKey] as? String)
             ?? (userInfo[VehicleCareNotificationScheduler.vehicleIDUserInfoKey] as? String)
-        let route = NotificationRoute.resolve(action: action, target: target, tripID: tripID)
-        Task { @MainActor in
-            LaunchIntroSession.shared.noteNotificationTap()
-            route.perform()
-        }
-        completionHandler()
+        return NotificationRoute.resolve(action: action, target: target, tripID: tripID)
     }
 
     nonisolated private func isAlreadyRecordedInInbox(_ userInfo: [AnyHashable: Any]) -> Bool {

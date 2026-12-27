@@ -24,6 +24,8 @@ final class TabSelection {
     private(set) var pendingVehicleCareID: UUID?
     private(set) var pendingStatsAnchor: StatsPremiumAnchor?
     private(set) var pendingTripID: UUID?
+    /// The pending trip came from a system notification: show it without the push animation.
+    private(set) var pendingTripOpensInstantly = false
     /// Trips tab stack. Trip rows, travel rows, and notification deep links all write here.
     var tripsPath = NavigationPath()
 
@@ -110,18 +112,29 @@ final class TabSelection {
         }
     }
 
-    func openTrip(id: UUID) {
+    func openTrip(id: UUID, instantly: Bool = false) {
+        if instantly { TripOpenGate.shared.begin(id) }
+        pendingTripOpensInstantly = instantly
         pendingTripID = id
         selectedTab = .trips
         DevLog.shared.log(.tripDetail, "openTrip pending=\(id.uuidString.prefix(8)) path=\(tripsPath.count)")
     }
 
     /// Notification deep link: one trip on top of the list, never a second copy.
-    func showFinishedTrip(_ trip: Trip) {
+    func showFinishedTrip(_ trip: Trip, instantly: Bool = false) {
         var path = NavigationPath()
         path.append(trip)
-        tripsPath = path
-        selectedTab = .trips
+        if instantly {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                tripsPath = path
+                selectedTab = .trips
+            }
+        } else {
+            tripsPath = path
+            selectedTab = .trips
+        }
         DevLog.shared.log(.tripDetail, "showFinishedTrip \(trip.id.uuidString.prefix(8)) path=\(tripsPath.count)")
     }
 
@@ -143,6 +156,42 @@ final class TabSelection {
         let id = pendingTripID
         pendingTripID = nil
         return id
+    }
+}
+
+/// Holds background upkeep while a tapped notification is opening its trip, so widget sums,
+/// reminders, and backfills do not compete with that screen for the main thread.
+@MainActor
+final class TripOpenGate {
+    static let shared = TripOpenGate()
+
+    /// Upkeep never waits longer than this, even if the trip screen never reports back.
+    static let limit: Duration = .seconds(3)
+    /// The notification response can land just after the scene becomes active.
+    private static let responseGrace: Duration = .milliseconds(60)
+
+    private var openingID: UUID?
+    private var openedAt = ContinuousClock.now
+
+    var isOpening: Bool {
+        openingID != nil && ContinuousClock.now - openedAt < Self.limit
+    }
+
+    func begin(_ id: UUID) {
+        openingID = id
+        openedAt = .now
+    }
+
+    func finish(_ id: UUID) {
+        guard openingID == id else { return }
+        openingID = nil
+    }
+
+    func waitUntilSettled() async {
+        try? await Task.sleep(for: Self.responseGrace)
+        while isOpening, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 }
 

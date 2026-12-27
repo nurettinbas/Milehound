@@ -22,6 +22,7 @@ final class StatsYearAwardsLoaderTests: XCTestCase {
         busy.nightDistanceMeters = 20_000
         busy.trackedDistanceMeters = 80_000
         busy.tripCount = 2
+        busy.duration = 5_400
         context.insert(busy)
 
         let quiet = TripDailyRollup(
@@ -33,6 +34,7 @@ final class StatsYearAwardsLoaderTests: XCTestCase {
         quiet.nightDistanceMeters = 0
         quiet.trackedDistanceMeters = 10_000
         quiet.tripCount = 1
+        quiet.duration = 1_800
         context.insert(quiet)
 
         context.insert(VehicleExpense(
@@ -59,12 +61,12 @@ final class StatsYearAwardsLoaderTests: XCTestCase {
         )
 
         XCTAssertEqual(snap.totalDistanceMeters, 90_000, accuracy: 0.1)
-        XCTAssertEqual(snap.nightRatio, 20_000 / 90_000, accuracy: 0.001)
+        XCTAssertEqual(snap.tripCount, 3)
+        XCTAssertEqual(snap.duration, 7_200, accuracy: 0.1)
+        XCTAssertEqual(snap.activeDays, 2)
+        XCTAssertEqual(snap.averageTripMeters, 30_000, accuracy: 0.1)
         XCTAssertEqual(snap.busiestDayMeters, 80_000, accuracy: 0.1)
-        XCTAssertEqual(calendar.component(.day, from: snap.busiestDay ?? .distantPast), 12)
-        XCTAssertEqual(snap.mostExpensiveVehicleAmount, 1_300, accuracy: 0.01)
-        XCTAssertEqual(snap.mostExpensiveVehicleName, "Year Car")
-        XCTAssertEqual(snap.mostExpensiveMonthAmount, 1_300, accuracy: 0.01)
+        XCTAssertEqual(snap.totalExpenses, 1_300, accuracy: 0.01)
         XCTAssertEqual(snap.monthlyDistances.count, 1)
     }
 
@@ -91,36 +93,90 @@ final class StatsYearAwardsLoaderTests: XCTestCase {
         XCTAssertFalse(snap.hasData)
     }
 
-    func testPresenterUnlocksDistanceNightGoalAndBusiestDay() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let march = calendar.date(from: DateComponents(year: 2026, month: 3, day: 1))!
-        let snapshot = StatsYearAwardsSnapshot(
-            year: 2026,
-            totalDistanceMeters: 5_500_000,
-            nightRatio: 0.25,
-            busiestDay: march,
-            busiestDayMeters: 200_000,
-            monthlyDistances: [
-                StatsYearMonthlyDistance(monthStart: march, distanceMeters: 600_000)
-            ],
-            mostExpensiveVehicleName: "Alpha",
-            mostExpensiveVehicleAmount: 80,
-            mostExpensiveMonthStart: march,
-            mostExpensiveMonthAmount: 80
+    /// Two vehicles on one day are one driven day, and that day's distances add up.
+    func testSameDayRollupsCountAsOneDrivenDay() async throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        insertRollup(in: container.mainContext, year: 2026, month: 5, day: 4, meters: 30_000, vehicleKey: "a")
+        insertRollup(in: container.mainContext, year: 2026, month: 5, day: 4, meters: 20_000, vehicleKey: "b")
+        try container.mainContext.save()
+
+        let snap = await snapshot(container, year: 2026)
+        XCTAssertEqual(snap.activeDays, 1)
+        XCTAssertEqual(snap.busiestDayMeters, 50_000, accuracy: 0.1)
+    }
+
+    func testNewYearsDayBelongsOnlyToItsOwnYear() async throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        insertRollup(in: container.mainContext, year: 2024, month: 12, day: 31, meters: 10_000)
+        insertRollup(in: container.mainContext, year: 2025, month: 1, day: 1, meters: 70_000)
+        try container.mainContext.save()
+
+        let snap = await snapshot(container, year: 2024)
+        XCTAssertEqual(snap.totalDistanceMeters, 10_000, accuracy: 0.1)
+    }
+
+    func testFinishedYearComparesWithTheWholeYearBefore() async throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        insertRollup(in: container.mainContext, year: 2023, month: 1, day: 1, meters: 80_000)
+        insertRollup(in: container.mainContext, year: 2023, month: 12, day: 31, meters: 120_000)
+        insertRollup(in: container.mainContext, year: 2024, month: 6, day: 1, meters: 250_000)
+        try container.mainContext.save()
+
+        let snap = await snapshot(container, year: 2024)
+        XCTAssertEqual(snap.previousDistanceMeters, 200_000, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(snap.changeFromPreviousYear), 0.25, accuracy: 0.001)
+    }
+
+    /// The running year is compared up to the same calendar day, so January is not measured against a full year.
+    func testRunningYearComparesUpToTheSameDay() async throws {
+        let container = try ModelContainerFactory.makeInMemory()
+        let calendar = Calendar.current
+        let now = Date()
+        let year = calendar.component(.year, from: now)
+        let sameDay = try XCTUnwrap(calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: now)))
+        let dayAfter = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: sameDay))
+        insertRollup(in: container.mainContext, dayStart: sameDay, meters: 100_000)
+        insertRollup(in: container.mainContext, dayStart: dayAfter, meters: 900_000)
+        try container.mainContext.save()
+
+        let snap = await snapshot(container, year: year)
+        XCTAssertEqual(snap.previousDistanceMeters, 100_000, accuracy: 0.1)
+    }
+
+    func testChangeIsHiddenWhenItSaysNothing() {
+        func change(_ current: Double, _ previous: Double) -> Double? {
+            StatsYearAwardsSnapshot(year: 2026, totalDistanceMeters: current, previousDistanceMeters: previous)
+                .changeFromPreviousYear
+        }
+        XCTAssertNil(change(500_000, 99_000), "last year too short")
+        XCTAssertNil(change(0, 500_000), "nothing driven yet")
+        XCTAssertNil(change(501_000, 500_000), "rounds to zero")
+        XCTAssertNil(change(2_000_000, 100_000), "past tenfold")
+        XCTAssertEqual(change(400_000, 500_000) ?? 0, -0.2, accuracy: 0.001)
+    }
+
+    private func snapshot(_ container: ModelContainer, year: Int) async -> StatsYearAwardsSnapshot {
+        await StatsYearAwardsLoader(modelContainer: container)
+            .snapshot(for: StatsYearAwardsRequest(storeVersion: 1, year: year))
+    }
+
+    private func insertRollup(
+        in context: ModelContext, year: Int, month: Int, day: Int, meters: Double, vehicleKey: String = ""
+    ) {
+        let date = Calendar.current.date(from: DateComponents(year: year, month: month, day: day))!
+        insertRollup(in: context, dayStart: date, meters: meters, vehicleKey: vehicleKey)
+    }
+
+    private func insertRollup(in context: ModelContext, dayStart: Date, meters: Double, vehicleKey: String = "") {
+        let rollup = TripDailyRollup(
+            dayStart: dayStart,
+            categoryID: BuiltInCategory.personalID.uuidString,
+            vehicleKey: vehicleKey
         )
-        let medals = StatsYearAwardsPresenter.medals(
-            from: snapshot,
-            goalMetersForMonth: { _ in 500_000 },
-            currencyCode: "TRY"
-        )
-        XCTAssertEqual(medals.count, 6)
-        XCTAssertTrue(medals.first { $0.kind == .distance }?.isUnlocked ?? false)
-        XCTAssertTrue(medals.first { $0.kind == .nightOwl }?.isUnlocked ?? false)
-        XCTAssertTrue(medals.first { $0.kind == .goal }?.isUnlocked ?? false)
-        XCTAssertTrue(medals.first { $0.kind == .busiestDay }?.isUnlocked ?? false)
-        XCTAssertTrue(medals.first { $0.kind == .expensiveVehicle }?.isUnlocked ?? false)
-        XCTAssertTrue(medals.first { $0.kind == .expensiveMonth }?.isUnlocked ?? false)
+        rollup.distanceMeters = meters
+        rollup.trackedDistanceMeters = meters
+        rollup.tripCount = 1
+        context.insert(rollup)
     }
 
     func testAwardsTotalsStayTheSameWhenCategoryIsHgsParkingOrMtv() async throws {
@@ -138,9 +194,7 @@ final class StatsYearAwardsLoaderTests: XCTestCase {
 
         let loader = StatsYearAwardsLoader(modelContainer: container)
         let snap = await loader.snapshot(for: StatsYearAwardsRequest(storeVersion: 1, year: 2026))
-        XCTAssertEqual(snap.mostExpensiveVehicleAmount, 200, accuracy: 0.01)
-        XCTAssertEqual(snap.mostExpensiveMonthAmount, 200, accuracy: 0.01)
-        XCTAssertEqual(snap.mostExpensiveVehicleName, "Toll Awards")
+        XCTAssertEqual(snap.totalExpenses, 200, accuracy: 0.01)
     }
 }
 

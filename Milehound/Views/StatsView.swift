@@ -46,6 +46,11 @@ struct StatsView: View {
     @State private var mixChartPage = 0
     @State private var vehicleChartPage = 0
     @State private var categoryChartPage = 0
+    @State private var goalReveal: CGFloat = 0
+    /// Cards up to this step of `StatsEntranceCard.allCases` may come in.
+    @State private var entranceStep = 0
+    @State private var entranceStyle: RecapEntranceStyle = StatsView.initialEntranceStyle
+    @State private var entranceMemory = RecapEntranceMemory()
     @State private var filterCardStuck: CGFloat = 0
     @State private var filterCardNatural: CGFloat = 0
     @State private var statsSectionTracker = StickySectionTracker<StatsSection>(
@@ -297,6 +302,49 @@ struct StatsView: View {
         scheduleSnapshotRefresh()
         scheduleCostSnapshotRefresh()
         consumeStatsDeepLink()
+        runEntranceIfNeeded()
+    }
+
+    // MARK: Entrance
+
+    private static var initialEntranceStyle: RecapEntranceStyle {
+        if !RecapInsightReveal.playsMotion
+            || UIAccessibility.isReduceMotionEnabled
+            || UIAccessibility.isVoiceOverRunning {
+            return .none
+        }
+        return StatsTabSession.hasEntered ? .quick : .full
+    }
+
+    private func entrance(_ card: StatsEntranceCard) -> RecapCardEntrance {
+        let index = StatsEntranceCard.allCases.firstIndex(of: card) ?? 0
+        return RecapCardEntrance(
+            id: card.rawValue,
+            isReached: entranceStep > index,
+            style: entranceStyle,
+            memory: entranceMemory,
+            motion: card.motion
+        )
+    }
+
+    /// The filter card opens the tab; the rest follow one by one once the numbers are in. A slow
+    /// build does not hold the tab: past the deadline the skeletons come in instead.
+    private func runEntranceIfNeeded() {
+        guard entranceStyle != .none, entranceStep == 0 else { return }
+        StatsTabSession.hasEntered = true
+        entranceStep = 1
+        let pause = StatsTabSession.stepMilliseconds(entranceStyle)
+        Task { @MainActor in
+            let deadline = ContinuousClock.now + .milliseconds(450)
+            try? await Task.sleep(for: .milliseconds(pause))
+            while snapshot == nil, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            for step in 2...StatsEntranceCard.allCases.count {
+                entranceStep = step
+                try? await Task.sleep(for: .milliseconds(pause))
+            }
+        }
     }
 
     private func handleStatsStoreSave() {
@@ -342,8 +390,10 @@ struct StatsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     statsFilterCard
                         .statsFullCard()
+                        .modifier(entrance(.filter))
                     statsHeroCard(currencyCode: currencyCode)
                         .statsHalfCard()
+                        .modifier(entrance(.period))
                 }
                 .frame(maxWidth: layout.size.width * GlassTokens.railWidthFraction)
                 .padding(.leading, 16)
@@ -359,6 +409,7 @@ struct StatsView: View {
         VStack(spacing: 12) {
             statsFilterCard
                 .statsFullCard()
+                .modifier(entrance(.filter))
             summaryHeroPair(currencyCode: currencyCode)
             summaryMetricsCard(currencyCode: currencyCode)
         }
@@ -457,6 +508,7 @@ struct StatsView: View {
                             stuck: $filterCardStuck,
                             natural: $filterCardNatural
                         )
+                        .modifier(entrance(.filter))
                 }
 
                 VStack(spacing: 12) {
@@ -601,6 +653,7 @@ struct StatsView: View {
                 minHeight: StatsCardTokens.halfMinHeight,
                 alignment: .top
             )
+            .modifier(entrance(.goal))
 
             GlassCollapsingCard(
                 title: statsSummaryScopeLabel,
@@ -613,6 +666,7 @@ struct StatsView: View {
                 minHeight: StatsCardTokens.halfMinHeight,
                 alignment: .top
             )
+            .modifier(entrance(.period))
         }
         .id(StatsSection.summary)
     }
@@ -630,6 +684,7 @@ struct StatsView: View {
                 }
             }
         }
+        .modifier(entrance(.metrics))
     }
 
     /// Nil while loading or when the model cannot run, so the card keeps its usual height.
@@ -661,7 +716,9 @@ struct StatsView: View {
             applyCard: applyCard
         ) {
             content()
+                .environment(\.statsRevealCard, section.entranceCard)
         }
+        .modifier(entrance(section.entranceCard))
         .id(section)
     }
 
@@ -1297,7 +1354,7 @@ struct StatsView: View {
     private func statsHeroCard(currencyCode: String) -> some View {
         let rows = heroCompareRows(currencyCode: currencyCode)
         return VStack(alignment: .leading, spacing: 8) {
-            ForEach(rows) { row in
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.title)
                         .font(.system(size: 10, weight: .medium))
@@ -1319,6 +1376,11 @@ struct StatsView: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(heroAccessibilityLabel(for: row))
+                .statsItemReveal(
+                    "period.\(row.id)",
+                    delay: 0.15 + Double(index) * 0.1,
+                    offset: CGSize(width: 28, height: 0)
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -1355,17 +1417,21 @@ struct StatsView: View {
             Circle()
                 .stroke(shellPalette.tintColor(for: colorScheme).opacity(0.15), lineWidth: 7)
             Circle()
-                .trim(from: 0, to: animatedProgress)
+                .trim(from: 0, to: animatedProgress * goalReveal)
                 .stroke(
                     shellPalette.tintColor(for: colorScheme),
                     style: StrokeStyle(lineWidth: 7, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-            Text(goalPercentText)
-                .font(.caption2.weight(.bold))
-                .numericTextAnimation(value: goalPercentText)
+            // Counts with the ring. The spring may overshoot; the number must not.
+            RecapCountUpText(value: animatedProgress * goalReveal) { value in
+                "\(Int(min(1, max(0, value)) * 100))%"
+            }
+            .font(.caption2.weight(.bold))
+            .monospacedDigit()
         }
         .frame(width: 56, height: 56)
+        .recapReveal("stats.goal", isEnabled: !showsSummarySkeleton, delay: 0.25, progress: $goalReveal)
         .accessibilityLabel(L10n.string("stats.goal.progress_accessibility"))
         .accessibilityValue("\(goalPercentText), \(goalRangeLabel)")
     }
@@ -1393,7 +1459,7 @@ struct StatsView: View {
                         .accessibilityIdentifier("stats.summary.skeleton.\(index)")
                 }
             } else {
-                ForEach(items) { item in
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     summaryMetricCard(
                         title: item.title,
                         value: item.value,
@@ -1401,6 +1467,12 @@ struct StatsView: View {
                         previousText: item.previousText,
                         helpTitle: item.helpTitle,
                         helpBody: item.helpBody
+                    )
+                    .statsItemReveal(
+                        "tile.\(item.id)",
+                        // The first rows land as a cascade; later rows answer the scroll at once.
+                        delay: (index < 12 ? Double(index / 2) * 0.05 : 0) + Double(index % 2) * 0.05,
+                        offset: CGSize(width: index.isMultiple(of: 2) ? -14 : 14, height: 18)
                     )
                 }
             }
@@ -2570,6 +2642,7 @@ struct StatsView: View {
                     chart()
                         .frame(maxWidth: .infinity)
                         .statsHiddenDonutLegend(height: Self.donutChartHeight)
+                        .statsChartMask()
 
                     VStack(spacing: 2) {
                         Text(centerTotal)
@@ -2583,6 +2656,7 @@ struct StatsView: View {
                     }
                     .padding(.horizontal, 10)
                     .allowsHitTesting(false)
+                    .statsDonutCenterReveal()
                 }
 
                 StatsDonutLegendGrid(items: legendItems)
@@ -3037,6 +3111,17 @@ private enum StatsSection: String, CaseIterable, Hashable, Identifiable {
     case categories
 
     var id: String { rawValue }
+
+    var entranceCard: StatsEntranceCard {
+        switch self {
+        case .summary: .metrics
+        case .daily: .daily
+        case .weekday: .weekday
+        case .mix: .mix
+        case .vehicles: .vehicles
+        case .categories: .categories
+        }
+    }
 }
 
 private enum StatsFilterDefaults {
