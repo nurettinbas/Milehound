@@ -31,6 +31,7 @@ struct StatsDisplaySnapshot: Sendable {
     let previousPeriodDayCount: Int
     let busiestDay: Date?
     let busiestDayMeters: Double
+    let habits: StatsHabits
 
     var hasAnyDailyChart: Bool {
         !dailyDistance.isEmpty || !dailyDuration.isEmpty
@@ -101,7 +102,8 @@ struct StatsDisplaySnapshot: Sendable {
         previousDrivingDayCount: 0,
         previousPeriodDayCount: 0,
         busiestDay: nil,
-        busiestDayMeters: 0
+        busiestDayMeters: 0,
+        habits: .empty
     )
 
     var tripCountTrend: StatsTrend? {
@@ -275,7 +277,8 @@ enum StatsDisplaySnapshotBuilder {
         selectedVehicleID: UUID?,
         selectedPlaceName: String? = nil,
         selectedJournalID: UUID? = nil,
-        goalMonth: Date
+        goalMonth: Date,
+        rowsAreDailyRollups: Bool = false
     ) -> StatsDisplaySnapshot {
         PerformanceSignposts.measure("StatsSnapshotBuild") {
             buildUnmeasured(
@@ -291,7 +294,8 @@ enum StatsDisplaySnapshotBuilder {
                 selectedVehicleID: selectedVehicleID,
                 selectedPlaceName: selectedPlaceName,
                 selectedJournalID: selectedJournalID,
-                goalMonth: goalMonth
+                goalMonth: goalMonth,
+                rowsAreDailyRollups: rowsAreDailyRollups
             )
         }
     }
@@ -309,7 +313,8 @@ enum StatsDisplaySnapshotBuilder {
         selectedVehicleID: UUID?,
         selectedPlaceName: String?,
         selectedJournalID: UUID?,
-        goalMonth: Date
+        goalMonth: Date,
+        rowsAreDailyRollups: Bool
     ) -> StatsDisplaySnapshot {
         let selectedInterval = StatsViewModel.interval(
             for: selectedPeriod,
@@ -356,6 +361,22 @@ enum StatsDisplaySnapshotBuilder {
         let weekdayDistance = StatsViewModel.weekdayDistances(from: periodTrips)
         let weekdayDuration = StatsViewModel.weekdayDurations(from: periodTrips)
 
+        // The line shows the whole previous month, which is already fetched; the comparison itself
+        // is made on the same day number.
+        let previousLineInterval = selectedPeriod == .month
+            ? StatsViewModel.previousMonthInterval(containing: selectedMonth)
+            : previousInterval
+        let habits = StatsHabits(
+            heatmap: rowsAreDailyRollups
+                ? nil
+                : StatsHabitsBuilder.heatmap(from: periodTrips, in: selectedInterval),
+            cumulative: StatsHabitsBuilder.cumulative(
+                current: dailyDistance,
+                previous: StatsViewModel.dailyDistances(in: previousLineInterval, from: scopedTrips)
+            ),
+            lengths: rowsAreDailyRollups ? nil : StatsHabitsBuilder.lengths(from: periodTrips)
+        )
+
         return StatsDisplaySnapshot(
             stats: stats,
             previousStats: previousStats,
@@ -384,7 +405,8 @@ enum StatsDisplaySnapshotBuilder {
             previousDrivingDayCount: StatsViewModel.drivingDayCount(in: previousInterval, from: scopedTrips),
             previousPeriodDayCount: max(StatsViewModel.calendarDayCount(in: previousInterval), 1),
             busiestDay: busiest?.day,
-            busiestDayMeters: busiest?.meters ?? 0
+            busiestDayMeters: busiest?.meters ?? 0,
+            habits: habits
         )
     }
 }

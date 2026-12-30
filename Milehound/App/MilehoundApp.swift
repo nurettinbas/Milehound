@@ -159,6 +159,7 @@ final class AppRuntime {
             // Order matters: rollups read the derived night-distance split, so they are built
             // only after every trip has one.
             await TripDerivedBackfillService.backfillIfNeeded(container: container)
+            SavedPlaceRematchScheduler.shared.resumeIfNeeded(container: container)
             await TripLocalityBackfillService.backfillIfNeeded(
                 container: container,
                 privacyRadius: AppSettings.shared.privacyRadiusMeters

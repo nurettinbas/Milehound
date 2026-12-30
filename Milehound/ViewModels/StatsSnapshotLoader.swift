@@ -132,7 +132,7 @@ actor StatsSnapshotLoader {
             end: max(selected.end, previous.end, goalMonthInterval.end)
         )
 
-        let rows = fetchStatsRows(
+        let (rows, areRollups) = fetchStatsRows(
             in: interval,
             placeName: request.selectedPlaceName,
             journalID: request.selectedJournalID
@@ -150,7 +150,8 @@ actor StatsSnapshotLoader {
             selectedVehicleID: request.selectedVehicleID,
             selectedPlaceName: request.selectedPlaceName,
             selectedJournalID: request.selectedJournalID,
-            goalMonth: request.goalMonth
+            goalMonth: request.goalMonth,
+            rowsAreDailyRollups: areRollups
         )
     }
 
@@ -159,14 +160,14 @@ actor StatsSnapshotLoader {
         in interval: DateInterval,
         placeName: String?,
         journalID: UUID?
-    ) -> [TripStatsRow] {
+    ) -> (rows: [TripStatsRow], areRollups: Bool) {
         let placeFilterActive = !(placeName ?? "").isEmpty
         let journalFilterActive = journalID != nil
         if !placeFilterActive, !journalFilterActive, interval.duration > Self.rollupThreshold {
             let rollupRows = fetchRollupRows(in: interval)
-            if !rollupRows.isEmpty { return rollupRows }
+            if !rollupRows.isEmpty { return (rollupRows, true) }
         }
-        return fetchTripRows(in: interval)
+        return (fetchTripRows(in: interval), false)
     }
 
     private func fetchRollupRows(in interval: DateInterval) -> [TripStatsRow] {

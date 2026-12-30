@@ -11,6 +11,29 @@ enum TripCategorySuggestionService {
         workHours: TripCategoryWorkHours = .default,
         calendar: Calendar = .current
     ) {
+        // Building the table reads every trip, so skip it when it would not be used.
+        let needsHistogram = enabled && trip.endedAt != nil
+        refreshPending(
+            on: trip,
+            histogram: needsHistogram
+                ? FrequentRoutesService.categoryHistogram(from: trips, excluding: trip.id)
+                : [:],
+            places: places,
+            enabled: enabled,
+            workHours: workHours,
+            calendar: calendar
+        )
+    }
+
+    /// Same, with a category table the caller already built. Use it when refreshing many trips.
+    static func refreshPending(
+        on trip: Trip,
+        histogram: [String: [String: Int]],
+        places: [SavedPlace],
+        enabled: Bool,
+        workHours: TripCategoryWorkHours = .default,
+        calendar: Calendar = .current
+    ) {
         guard trip.endedAt != nil else {
             DevLog.shared.log(
                 .recording,
@@ -20,7 +43,7 @@ enum TripCategorySuggestionService {
         }
 
         guard enabled else {
-            trip.clearPendingSuggestion()
+            setPending(nil, on: trip)
             DevLog.shared.log(
                 .recording,
                 "categorySuggest skip disabled trip=\(trip.id.uuidString.prefix(8))"
@@ -28,7 +51,6 @@ enum TripCategorySuggestionService {
             return
         }
 
-        let histogram = FrequentRoutesService.categoryHistogram(from: trips, excluding: trip.id)
         let note = TripCategorySuggester.explain(
             for: trip,
             places: places,
@@ -37,18 +59,22 @@ enum TripCategorySuggestionService {
             calendar: calendar
         )
         DevLog.shared.log(.recording, "categorySuggest \(note)")
-        if let suggestion = TripCategorySuggester.suggestion(
+        let suggestion = TripCategorySuggester.suggestion(
             for: trip,
             places: places,
             histogram: histogram,
             workHours: workHours,
             calendar: calendar
-        ) {
-            trip.pendingSuggestedCategoryID = suggestion.categoryID
-            trip.pendingSuggestionReasonRaw = suggestion.reason.rawValue
-        } else {
-            trip.clearPendingSuggestion()
-        }
+        )
+        setPending(suggestion, on: trip)
+    }
+
+    /// Writes only a real change, so an unchanged trip does not become dirty.
+    private static func setPending(_ suggestion: TripCategorySuggestion?, on trip: Trip) {
+        let categoryID = suggestion?.categoryID
+        let reason = suggestion?.reason.rawValue
+        if trip.pendingSuggestedCategoryID != categoryID { trip.pendingSuggestedCategoryID = categoryID }
+        if trip.pendingSuggestionReasonRaw != reason { trip.pendingSuggestionReasonRaw = reason }
     }
 
     /// Applies the pending suggestion. Updates daily rollups to the new category.

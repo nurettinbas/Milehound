@@ -43,6 +43,7 @@ struct StatsView: View {
     @State private var dailyChartPage = 0
     @State private var chartPlotWidth: CGFloat = 0
     @State private var weekdayChartPage = 0
+    @State private var habitPage = 0
     @State private var mixChartPage = 0
     @State private var vehicleChartPage = 0
     @State private var categoryChartPage = 0
@@ -228,7 +229,13 @@ struct StatsView: View {
                 chartPlotWidth = width
             }
             .onAppear(perform: handleStatsAppear)
-            .onStoreSave(perform: handleStatsStoreSave)
+            .onStoreSave(ignoresRecordingBatches: true, perform: handleStatsStoreSave)
+            .onReceive(
+                // Posted off the main thread; `onReceive` needs the publisher itself on main.
+                NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)
+            ) { _ in
+                Task { @MainActor in handleStatsStoreSave() }
+            }
             .onDisappear {
                 snapshotRefreshTask?.cancel()
                 costRefreshTask?.cancel()
@@ -259,12 +266,14 @@ struct StatsView: View {
             .onChange(of: selectedCategoryID) { _, _ in
                 dailyChartPage = 0
                 weekdayChartPage = 0
+                habitPage = 0
                 mixChartPage = 0
                 categoryChartPage = 0
             }
             .onChange(of: selectedVehicleID) { _, _ in
                 dailyChartPage = 0
                 weekdayChartPage = 0
+                habitPage = 0
                 mixChartPage = 0
                 vehicleChartPage = 0
             }
@@ -355,6 +364,7 @@ struct StatsView: View {
     private func resetChartPages() {
         dailyChartPage = 0
         weekdayChartPage = 0
+        habitPage = 0
         mixChartPage = 0
         vehicleChartPage = 0
         categoryChartPage = 0
@@ -435,6 +445,23 @@ struct StatsView: View {
     @ViewBuilder
     private func wideStatsDistributions(currencyCode: String) -> some View {
         LazyVStack(spacing: 12) {
+            if showsVehicleCompareList || snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
+                statsPinnedSection(.vehicles, title: titledWithScope("stats.chart.vehicles_section", scope: statsTripChartScopeLabel)) {
+                    if showsVehicleCompareList {
+                        StatsVehicleCompareList(rows: vehicleCompareRows, currencyCode: currencyCode)
+                    }
+                    if snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
+                        StatsChartPager(
+                            pageCount: vehicleChartKinds.count,
+                            contentHeight: StatsChartPagerMetrics.donutContentHeight,
+                            selection: $vehicleChartPage,
+                            reduceMotion: reduceMotion
+                        ) { index in
+                            vehicleChartPageContent(kind: vehicleChartKinds[index], pageIndex: index)
+                        }
+                    }
+                }
+            }
             if snap.hasAnyDailyChart || costSnapshot.hasTimelineChart {
                 statsPinnedSection(.daily, title: titledWithScope("stats.chart.daily_section", scope: statsTripChartScopeLabel)) {
                     wideDailyChartBody
@@ -452,6 +479,18 @@ struct StatsView: View {
                     }
                 }
             }
+            if !habitKinds.isEmpty {
+                statsPinnedSection(.habits, title: titledWithScope("stats.habits.section", scope: statsTripChartScopeLabel)) {
+                    StatsChartPager(
+                        pageCount: habitKinds.count,
+                        contentHeight: StatsHabitsMetrics.contentHeight,
+                        selection: $habitPage,
+                        reduceMotion: reduceMotion
+                    ) { index in
+                        habitPageContent(kind: habitKinds[index], pageIndex: index)
+                    }
+                }
+            }
             if snap.hasMixCharts, !mixChartKinds.isEmpty {
                 statsPinnedSection(.mix, title: titledWithScope("stats.chart.mix_section", scope: statsTripChartScopeLabel)) {
                     StatsChartPager(
@@ -461,23 +500,6 @@ struct StatsView: View {
                         reduceMotion: reduceMotion
                     ) { index in
                         mixChartPageContent(kind: mixChartKinds[index], pageIndex: index)
-                    }
-                }
-            }
-            if showsVehicleCompareList || snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
-                statsPinnedSection(.vehicles, title: titledWithScope("stats.chart.vehicles_section", scope: statsTripChartScopeLabel)) {
-                    if showsVehicleCompareList {
-                        StatsVehicleCompareList(rows: vehicleCompareRows, currencyCode: currencyCode)
-                    }
-                    if snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
-                        StatsChartPager(
-                            pageCount: vehicleChartKinds.count,
-                            contentHeight: StatsChartPagerMetrics.donutContentHeight,
-                            selection: $vehicleChartPage,
-                            reduceMotion: reduceMotion
-                        ) { index in
-                            vehicleChartPageContent(kind: vehicleChartKinds[index], pageIndex: index)
-                        }
                     }
                 }
             }
@@ -517,6 +539,28 @@ struct StatsView: View {
                 }
                 .transition(MilehoundMotion.fadeScaleTransition(reduceMotion: reduceMotion))
 
+                if showsVehicleCompareList || snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
+                    statsPinnedSection(.vehicles, title: titledWithScope("stats.chart.vehicles_section", scope: statsTripChartScopeLabel)) {
+                        if showsVehicleCompareList {
+                            StatsVehicleCompareList(
+                                rows: vehicleCompareRows,
+                                currencyCode: currencyCode
+                            )
+                        }
+                        if snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
+                            StatsChartPager(
+                                pageCount: vehicleChartKinds.count,
+                                contentHeight: StatsChartPagerMetrics.donutContentHeight,
+                                selection: $vehicleChartPage,
+                                reduceMotion: reduceMotion
+                            ) { index in
+                                vehicleChartPageContent(kind: vehicleChartKinds[index], pageIndex: index)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+
                 if snap.hasAnyDailyChart || costSnapshot.hasTimelineChart {
                     statsPinnedSection(.daily, title: titledWithScope("stats.chart.daily_section", scope: statsTripChartScopeLabel)) {
                         StatsChartPager(
@@ -548,6 +592,20 @@ struct StatsView: View {
                     }
                 }
 
+                if !habitKinds.isEmpty {
+                    statsPinnedSection(.habits, title: titledWithScope("stats.habits.section", scope: statsTripChartScopeLabel)) {
+                        StatsChartPager(
+                            pageCount: habitKinds.count,
+                            contentHeight: StatsHabitsMetrics.contentHeight,
+                            selection: $habitPage,
+                            reduceMotion: reduceMotion
+                        ) { index in
+                            habitPageContent(kind: habitKinds[index], pageIndex: index)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+
                 if snap.hasMixCharts, !mixChartKinds.isEmpty {
                     statsPinnedSection(.mix, title: titledWithScope("stats.chart.mix_section", scope: statsTripChartScopeLabel)) {
                         StatsChartPager(
@@ -559,28 +617,6 @@ struct StatsView: View {
                             mixChartPageContent(kind: mixChartKinds[index], pageIndex: index)
                         }
                         .frame(maxWidth: .infinity)
-                    }
-                }
-
-                if showsVehicleCompareList || snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
-                    statsPinnedSection(.vehicles, title: titledWithScope("stats.chart.vehicles_section", scope: statsTripChartScopeLabel)) {
-                        if showsVehicleCompareList {
-                            StatsVehicleCompareList(
-                                rows: vehicleCompareRows,
-                                currencyCode: currencyCode
-                            )
-                        }
-                        if snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
-                            StatsChartPager(
-                                pageCount: vehicleChartKinds.count,
-                                contentHeight: StatsChartPagerMetrics.donutContentHeight,
-                                selection: $vehicleChartPage,
-                                reduceMotion: reduceMotion
-                            ) { index in
-                                vehicleChartPageContent(kind: vehicleChartKinds[index], pageIndex: index)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
                     }
                 }
 
@@ -621,17 +657,20 @@ struct StatsView: View {
 
     private var visibleStatsSections: [StatsSection] {
         var sections: [StatsSection] = [.summary]
+        if showsVehicleCompareList || snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
+            sections.append(.vehicles)
+        }
         if snap.hasAnyDailyChart || costSnapshot.hasTimelineChart {
             sections.append(.daily)
         }
         if snap.hasWeekdayCharts, !weekdayChartKinds.isEmpty {
             sections.append(.weekday)
         }
+        if !habitKinds.isEmpty {
+            sections.append(.habits)
+        }
         if snap.hasMixCharts, !mixChartKinds.isEmpty {
             sections.append(.mix)
-        }
-        if showsVehicleCompareList || snap.showsVehicleBreakdownCharts || costSnapshot.hasVehicleBreakdown {
-            sections.append(.vehicles)
         }
         if snap.hasCategoryCharts || costSnapshot.hasCategoryBreakdown {
             sections.append(.categories)
@@ -1906,6 +1945,12 @@ struct StatsView: View {
         case duration
     }
 
+    private enum HabitKind: Hashable {
+        case when
+        case pace
+        case length
+    }
+
     private enum MixChartKind: Hashable {
         case nightDay
         case movingStop
@@ -2054,6 +2099,14 @@ struct StatsView: View {
         if snap.weekdayDuration.contains(where: { $0.duration > 0 }) {
             kinds.append(.duration)
         }
+        return kinds
+    }
+
+    private var habitKinds: [HabitKind] {
+        var kinds: [HabitKind] = []
+        if snap.habits.heatmap != nil { kinds.append(.when) }
+        if snap.habits.cumulative != nil { kinds.append(.pace) }
+        if snap.habits.lengths != nil { kinds.append(.length) }
         return kinds
     }
 
@@ -2227,6 +2280,61 @@ struct StatsView: View {
                 weekdayDurationChartBody(snap.weekdayDuration)
             }
         }
+    }
+
+    @ViewBuilder
+    private func habitPageContent(kind: HabitKind, pageIndex: Int) -> some View {
+        let isActive = pageIndex == habitPage
+        switch kind {
+        case .when:
+            if let heatmap = snap.habits.heatmap {
+                StatsDeferredChart(
+                    title: titledWithScope("stats.habits.when.question", scope: statsTripChartScopeLabel),
+                    chartHeight: StatsHabitsMetrics.contentHeight,
+                    reduceMotion: reduceMotion,
+                    isPageActive: isActive
+                ) {
+                    StatsHabitPage(question: L10n.string("stats.habits.when.question"), answer: StatsHabitsText.peak(heatmap)) {
+                        StatsHourHeatmapChart(heatmap: heatmap)
+                    }
+                }
+            }
+        case .pace:
+            if let cumulative = snap.habits.cumulative {
+                StatsDeferredChart(
+                    title: titledWithScope("stats.habits.pace.question", scope: statsTripChartScopeLabel),
+                    chartHeight: StatsHabitsMetrics.contentHeight,
+                    reduceMotion: reduceMotion,
+                    isPageActive: isActive
+                ) {
+                    StatsHabitPage(question: L10n.string("stats.habits.pace.question"), answer: StatsHabitsText.pace(cumulative)) {
+                        StatsCumulativeDistanceChart(
+                            data: cumulative,
+                            currentLabel: compareCurrentLabel,
+                            previousLabel: habitPreviousLabel
+                        )
+                    }
+                }
+            }
+        case .length:
+            if let lengths = snap.habits.lengths {
+                StatsDeferredChart(
+                    title: titledWithScope("stats.habits.length.question", scope: statsTripChartScopeLabel),
+                    chartHeight: StatsHabitsMetrics.contentHeight,
+                    reduceMotion: reduceMotion,
+                    isPageActive: isActive
+                ) {
+                    StatsHabitPage(question: L10n.string("stats.habits.length.question"), answer: StatsHabitsText.topLength(lengths)) {
+                        StatsTripLengthsChart(lengths: lengths)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The line covers the whole previous month, so it is not labelled "same days".
+    private var habitPreviousLabel: String {
+        selectedPeriod == .month ? L10n.string("stats.compare.last_month") : comparePreviousLabel
     }
 
     @ViewBuilder
@@ -3104,10 +3212,11 @@ private struct StatsSummaryGridAccessibility: ViewModifier {
 
 private enum StatsSection: String, CaseIterable, Hashable, Identifiable {
     case summary
+    case vehicles
     case daily
     case weekday
+    case habits
     case mix
-    case vehicles
     case categories
 
     var id: String { rawValue }
@@ -3117,6 +3226,7 @@ private enum StatsSection: String, CaseIterable, Hashable, Identifiable {
         case .summary: .metrics
         case .daily: .daily
         case .weekday: .weekday
+        case .habits: .habits
         case .mix: .mix
         case .vehicles: .vehicles
         case .categories: .categories

@@ -68,6 +68,10 @@ enum MilehoundMotion {
     static let turnGlyphMomentFlow: TimeInterval = 0.7
     /// Vehicle photo framing settle (rotate / expand inline controls).
     static let photoSettle = Animation.spring(response: 0.34, dampingFraction: 0.86)
+    /// Read Receipt: camera moves in on the figures while light traces their frames.
+    static let receiptFocus = Animation.spring(response: 0.62, dampingFraction: 0.88)
+    /// Read Receipt: printed figures travel from the photo to the result card.
+    static let receiptInkFlight = Animation.timingCurve(0.45, 0, 0.2, 1, duration: 0.56)
     /// Side actions spawn from the photo hero.
     static let photoActionsReveal = Animation.spring(response: 0.34, dampingFraction: 0.86)
     /// Source dialog → camera/gallery: sheet stretches upward as one filled surface.

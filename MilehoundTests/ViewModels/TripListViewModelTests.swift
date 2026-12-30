@@ -386,7 +386,8 @@ final class TripListPagePlaceFilterTests: XCTestCase {
     func testDescriptorSearchFindsFoldedHomeName() throws {
         let container = try ModelContainerFactory.makeInMemory()
         let context = container.mainContext
-        let now = Date()
+        // Noon: an evening trip is titled "Evening …", which matches "ev" on its own.
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3_600)
         let home = SavedPlace(
             name: "Ev",
             latitude: 41.0,

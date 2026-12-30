@@ -7,6 +7,8 @@ enum TripFuelCalibrationService {
         return row(for: vehicleID, in: context)?.snapshot ?? .identity
     }
 
+    /// Learns from measured trips and fill-ups. Finished trips keep the estimate they were saved with;
+    /// the new calibration applies to trips estimated from now on.
     static func rebuild(for vehicleID: UUID, in context: ModelContext) {
         let trips = measuredTrips(vehicleID: vehicleID, in: context)
         let row = row(for: vehicleID, in: context) ?? {
@@ -14,6 +16,8 @@ enum TripFuelCalibrationService {
             context.insert(created)
             return created
         }()
+        let legacyBias = row.legacyTripBias ?? row.snapshot.appliedBias
+        row.legacyTripBias = legacyBias
 
         var samples: [Sample] = []
         for trip in trips {
@@ -42,7 +46,7 @@ enum TripFuelCalibrationService {
 
         let accepted = rejectOutliers(samples)
         let intervals = FillUpIntervalCalibrator.calibrationIntervals(
-            fillUpIntervals(vehicleID: vehicleID, priorBias: row.bias, in: context)
+            fillUpIntervals(vehicleID: vehicleID, legacyBias: legacyBias, in: context)
         )
         row.acceptedCount = accepted.count + intervals.count
         if accepted.isEmpty, !intervals.isEmpty {
@@ -92,32 +96,15 @@ enum TripFuelCalibrationService {
         row.updatedAt = Date()
     }
 
-    static func recomputeVehicleTrips(vehicleID: UUID, in context: ModelContext) {
-        let vehicle = VehicleResolver.vehicle(withID: vehicleID, in: context)
-        let descriptor = FetchDescriptor<Trip>(
-            predicate: #Predicate { $0.vehicleID == vehicleID && $0.endedAt != nil },
-            sortBy: [SortDescriptor(\.startedAt, order: .forward)]
-        )
-        let trips = (try? context.fetch(descriptor)) ?? []
-        for trip in trips {
-            let previous = TripRollupDelta.snapshot(of: trip)
-            TripDerivedMetrics.recomputeFuel(
-                for: trip,
-                fuelType: vehicle?.fuelType ?? trip.fuelTypeSnapshot ?? .petrol,
-                vehicle: vehicle
-            )
-            TripRollupDelta.update(trip, from: previous, in: context)
-        }
-    }
-
-    /// Stored trip volumes already include the current bias; dividing it out keeps the
-    /// interval ratio against the uncalibrated estimate, so a rebuild does not feed on itself.
-    private static func fillUpIntervals(vehicleID: UUID, priorBias: Double, in context: ModelContext) -> [FillUpInterval] {
+    /// Each stored trip volume includes the bias of the day it was estimated; dividing that out keeps
+    /// the interval ratio against the uncalibrated estimate, so a rebuild does not feed on itself.
+    private static func fillUpIntervals(vehicleID: UUID, legacyBias: Double, in context: ModelContext) -> [FillUpInterval] {
         let records = FillUpIntervalCalibrator.records(vehicleID: vehicleID, in: context)
         guard !records.fills.isEmpty else { return [] }
-        let divisor = priorBias > 0 ? priorBias : 1
         let trips = records.trips.map { slice in
-            TripFuelSlice(
+            let bias = slice.appliedBias ?? legacyBias
+            let divisor = bias > 0 ? bias : 1
+            return TripFuelSlice(
                 date: slice.date,
                 distanceMeters: slice.distanceMeters,
                 estimatedVolume: slice.estimatedVolume.map { $0 / divisor }

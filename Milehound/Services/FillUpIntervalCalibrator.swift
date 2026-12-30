@@ -14,6 +14,8 @@ struct TripFuelSlice: Sendable, Equatable {
     var date: Date
     var distanceMeters: Double
     var estimatedVolume: Double?
+    /// Vehicle bias already inside `estimatedVolume`. Nil on trips estimated before it was stored.
+    var appliedBias: Double? = nil
 }
 
 /// Fuel actually bought between two full fills, against the distance driven in that window.
@@ -144,7 +146,12 @@ enum FillUpIntervalCalibrator {
             sortBy: [SortDescriptor(\.startedAt, order: .forward)]
         )
         let trips = ((try? context.fetch(tripDescriptor)) ?? []).map {
-            TripFuelSlice(date: $0.startedAt, distanceMeters: $0.distanceMeters, estimatedVolume: $0.dynamicFuelVolume)
+            TripFuelSlice(
+                date: $0.startedAt,
+                distanceMeters: $0.distanceMeters,
+                estimatedVolume: $0.dynamicFuelVolume,
+                appliedBias: $0.fuelCalibrationBias
+            )
         }
         return (fills, trips)
     }

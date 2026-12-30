@@ -1,15 +1,4 @@
-Trip recording sound effects — free for commercial use.
+Trip recording sound effects: trip_start.caf and trip_stop.caf
 
-- trip_start.caf — Ferrari 458 Italia launch/rev (edited excerpt)
-  Source: https://commons.wikimedia.org/wiki/File:Ferrari_458_Italia.ogg
-  Author: Edvvc
-  License: CC BY-SA 3.0
-  https://creativecommons.org/licenses/by-sa/3.0/
-
-- trip_stop.caf — Ferrari California pull-away settle (edited excerpt)
-  Source: https://commons.wikimedia.org/wiki/File:Ferrari_California_(2009).ogg
-  Author: Edvvc
-  License: CC BY-SA 3.0
-  https://creativecommons.org/licenses/by-sa/3.0/
-
-Attribution required by CC BY-SA 3.0 (this file satisfies that for redistributed audio assets).
+Original Milehound sounds, synthesized by scripts/generate_trip_sounds.py.
+They contain no recordings, samples or other third-party audio.

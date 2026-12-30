@@ -21,6 +21,7 @@ final class VehiclePhotoLibraryLoader: ObservableObject {
     private var orderedAssets: [PHAsset] = []
     private var cachedIDs = Set<String>()
     private var thumbnailPixelSize: CGSize = .zero
+    private var changeObserver: PhotoLibraryChangeObserver?
 
     func prepare() async {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -32,9 +33,11 @@ final class VehiclePhotoLibraryLoader: ObservableObject {
             applyAuthorization(status)
         }
         guard authorization == .authorized else {
+            stopObservingLibrary()
             clearAssets()
             return
         }
+        observeLibrary()
         reloadAssets()
     }
 
@@ -135,6 +138,7 @@ final class VehiclePhotoLibraryLoader: ObservableObject {
     }
 
     func tearDown() {
+        stopObservingLibrary()
         stopCachingAll()
         clearAssets()
     }
@@ -143,6 +147,26 @@ final class VehiclePhotoLibraryLoader: ObservableObject {
 
     private func applyAuthorization(_ status: PHAuthorizationStatus) {
         authorization = VehiclePhotoLibraryAuthMapping.state(from: status)
+    }
+
+    /// With limited access, "Select More Photos…" returns after the grid is already on screen.
+    /// Photos reports the new selection only through a change observer.
+    private func observeLibrary() {
+        guard changeObserver == nil else { return }
+        let observer = PhotoLibraryChangeObserver { [weak self] in
+            Task { @MainActor in
+                guard let self, self.changeObserver != nil else { return }
+                self.reloadAssets()
+            }
+        }
+        changeObserver = observer
+        PHPhotoLibrary.shared().register(observer)
+    }
+
+    private func stopObservingLibrary() {
+        guard let changeObserver else { return }
+        PHPhotoLibrary.shared().unregisterChangeObserver(changeObserver)
+        self.changeObserver = nil
     }
 
     /// Recent-image fetch configuration (testable without hitting the photo library).
@@ -169,7 +193,11 @@ final class VehiclePhotoLibraryLoader: ObservableObject {
         }
         orderedAssets = ordered
         assetsByID = byID
-        assetLocalIdentifiers = ordered.map(\.localIdentifier)
+        let identifiers = ordered.map(\.localIdentifier)
+        // Library changes that do not touch this list must not redraw the grid.
+        if identifiers != assetLocalIdentifiers {
+            assetLocalIdentifiers = identifiers
+        }
     }
 
     private func clearAssets() {
@@ -189,6 +217,19 @@ final class VehiclePhotoLibraryLoader: ObservableObject {
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
         return options
+    }
+}
+
+/// Photos calls this on a background queue.
+private final class PhotoLibraryChangeObserver: NSObject, PHPhotoLibraryChangeObserver {
+    private let onChange: @Sendable () -> Void
+
+    init(onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        onChange()
     }
 }
 

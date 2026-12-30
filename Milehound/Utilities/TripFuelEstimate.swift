@@ -31,6 +31,9 @@ struct FuelCalibrationSnapshot: Equatable, Sendable {
     static let identity = FuelCalibrationSnapshot()
 
     var usesComponentWeights: Bool { acceptedCount >= 20 }
+
+    /// The multiplier `TripFuelEstimate` really applies: 1 until five measurements are accepted.
+    var appliedBias: Double { acceptedCount >= 5 ? min(1.30, max(0.75, bias)) : 1 }
 }
 
 struct FuelEstimateBreakdown: Equatable, Sendable {
@@ -195,9 +198,7 @@ enum TripFuelEstimate {
         let blendedTransient = motionConfidence * transientDelta
         let blendedCold = thermalState.confidence * coldLitres
         var raw = baseLitres + blendedSpeed + blendedIdle + blendedTransient + blendedCold
-        if calibration.acceptedCount >= 5 {
-            raw *= min(1.30, max(0.75, calibration.bias))
-        }
+        raw *= calibration.appliedBias
         raw = max(0, raw)
 
         var wasClipped = false

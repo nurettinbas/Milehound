@@ -1,4 +1,5 @@
 import CoreLocation
+import SwiftData
 import XCTest
 @testable import Milehound
 
@@ -181,5 +182,138 @@ final class PlaceMatchingServiceTests: XCTestCase {
         let index = SearchFolding.fold(try XCTUnwrap(trip.searchIndex))
         XCTAssertTrue(index.contains(SearchFolding.fold("Ev")))
         XCTAssertTrue(TripListViewModel.matchesSearch(trip, searchText: "ev", places: [home]))
+    }
+
+    // MARK: - Whole library
+
+    private let options = SavedPlaceRematchOptions(
+        privacyRadius: 500, suggestionsEnabled: true, workHours: .default
+    )
+
+    /// Saturday trips A→B: the first `learned` are user-set Business, the rest have no category yet.
+    private func makeLibrary(count: Int, learned: Int) throws -> ModelContainer {
+        let container = try InMemoryStoreFixtures.empty()
+        let context = container.mainContext
+        let saturday = Date(timeIntervalSince1970: 1_788_609_600) // 5 Sep 2026, 12:00 UTC
+        for index in 0..<count {
+            let start = saturday.addingTimeInterval(-Double(index) * 7 * 86_400)
+            let trip = Trip(startedAt: start, endedAt: start.addingTimeInterval(600),
+                            startAddress: "Street \(index)", endAddress: "Avenue \(index)")
+            trip.startLatitude = 41.0
+            trip.startLongitude = 29.0
+            trip.endLatitude = 41.1
+            trip.endLongitude = 29.1
+            if index < learned {
+                trip.categoryID = BuiltInCategory.businessID.uuidString
+                trip.categoryOrigin = .user
+            }
+            context.insert(trip)
+        }
+        context.insert(SavedPlace(name: "Alpha", latitude: 41.0, longitude: 29.0))
+        context.insert(SavedPlace(name: "Beta", latitude: 41.1, longitude: 29.1))
+        try context.save()
+        return container
+    }
+
+    private func isolatedDefaults() throws -> UserDefaults {
+        let name = "PlaceRematch-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        return try XCTUnwrap(UserDefaults(suiteName: name))
+    }
+
+    /// Every trip has its own address, so the route is learnable only through the new names,
+    /// and only if all batches share one table.
+    func testWorkerLabelsEveryBatchAndLearnsFromTheNewNames() async throws {
+        let count = SavedPlaceRematchWorker.batchSize * 2 + 5
+        let container = try makeLibrary(count: count, learned: 3)
+        let completed = await SavedPlaceRematchWorker.run(container: container, options: options)
+        XCTAssertTrue(completed)
+
+        let trips = try ModelContext(container).fetch(FetchDescriptor<Trip>())
+        XCTAssertEqual(trips.count, count)
+        XCTAssertTrue(trips.allSatisfy { $0.startPlaceName == "Alpha" && $0.endPlaceName == "Beta" })
+        XCTAssertTrue(trips.allSatisfy { $0.searchIndex?.contains(SearchFolding.fold("Alpha")) == true })
+        let open = trips.filter { $0.categoryOrigin == .default }
+        XCTAssertEqual(open.count, count - 3)
+        XCTAssertTrue(open.allSatisfy { $0.pendingSuggestionReason == .route })
+        XCTAssertTrue(trips.filter { $0.categoryOrigin == .user }.allSatisfy { $0.pendingSuggestedCategoryID == nil })
+    }
+
+    func testWorkerLeavesTheTripBeingRecordedAlone() async throws {
+        let container = try makeLibrary(count: 1, learned: 0)
+        let live = Trip(startedAt: Date())
+        live.startLatitude = 41.0
+        live.startLongitude = 29.0
+        container.mainContext.insert(live)
+        try container.mainContext.save()
+        let liveID = live.id
+
+        _ = await SavedPlaceRematchWorker.run(container: container, options: options)
+
+        let stored = try ModelContext(container).fetch(FetchDescriptor<Trip>()).first { $0.id == liveID }
+        XCTAssertNil(try XCTUnwrap(stored).startPlaceName)
+    }
+
+    func testSecondRunSavesNothing() async throws {
+        let container = try makeLibrary(count: 5, learned: 0)
+        _ = await SavedPlaceRematchWorker.run(container: container, options: options)
+        let saved = expectation(forNotification: ModelContext.didSave, object: nil) { note in
+            (note.object as? ModelContext)?.container === container
+        }
+        saved.isInverted = true
+        _ = await SavedPlaceRematchWorker.run(container: container, options: options)
+        await fulfillment(of: [saved], timeout: 0.5)
+    }
+
+    /// The test holds the main thread the whole time, so the work can only finish off it.
+    /// The old per-trip rescan needed 9 million trip visits for this library.
+    func testScheduledRematchFinishesWhileMainThreadIsBusy() throws {
+        let container = try makeLibrary(count: 3_000, learned: 3)
+        let scheduler = SavedPlaceRematchScheduler(container: { container }, defaults: try isolatedDefaults())
+        let started = Date()
+        scheduler.schedule(options: options)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+
+        let pending = FetchDescriptor<Trip>(predicate: #Predicate { $0.startPlaceName == nil })
+        let deadline = started.addingTimeInterval(60)
+        var left = 3_000
+        while left > 0, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            left = try ModelContext(container).fetchCount(pending)
+        }
+        print("placeRematch 3000 trips: \(Date().timeIntervalSince(started)) s")
+        XCTAssertEqual(left, 0, "The rematch waited for the main thread or was too slow")
+    }
+
+    func testRequestDuringARunSchedulesOneMoreAndClearsTheFlag() async throws {
+        let container = try makeLibrary(count: 5, learned: 0)
+        let defaults = try isolatedDefaults()
+        let scheduler = SavedPlaceRematchScheduler(container: { container }, defaults: defaults)
+        let finished = expectation(description: "two runs")
+        finished.expectedFulfillmentCount = 2
+        scheduler.schedule(options: options) { finished.fulfill() }
+        scheduler.schedule(options: options)
+        scheduler.schedule(options: options)
+        XCTAssertTrue(defaults.bool(forKey: SavedPlaceRematchScheduler.pendingKey))
+        await fulfillment(of: [finished], timeout: 20)
+        XCTAssertFalse(defaults.bool(forKey: SavedPlaceRematchScheduler.pendingKey))
+    }
+
+    func testInterruptedRunResumes() async throws {
+        let container = try makeLibrary(count: 5, learned: 0)
+        let defaults = try isolatedDefaults()
+        let scheduler = SavedPlaceRematchScheduler(container: { container }, defaults: defaults)
+        let unlabelled = FetchDescriptor<Trip>(predicate: #Predicate { $0.startPlaceName == nil })
+
+        scheduler.resumeIfNeeded()
+        XCTAssertFalse(defaults.bool(forKey: SavedPlaceRematchScheduler.pendingKey), "Nothing was pending")
+
+        defaults.set(true, forKey: SavedPlaceRematchScheduler.pendingKey)
+        scheduler.resumeIfNeeded()
+        let deadline = Date().addingTimeInterval(20)
+        while defaults.bool(forKey: SavedPlaceRematchScheduler.pendingKey), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(try ModelContext(container).fetchCount(unlabelled), 0)
     }
 }

@@ -14,6 +14,13 @@ struct VehiclePhotoInlineFraming: View {
     @Environment(\.shellPalette) private var shellPalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// The photo before its background was removed. Follows rotate / flip so undo keeps them.
+    @State private var originalImage: UIImage?
+    @State private var canRemoveBackground = false
+    @State private var removalTask: Task<Void, Never>?
+
+    private var isRemovingBackground: Bool { removalTask != nil }
+
     private let minZoom = VehiclePhotoCropMath.minUserScale
     private let maxZoom = VehiclePhotoCropMath.maxUserScale
     private let toolStripHeight: CGFloat = 38
@@ -22,11 +29,21 @@ struct VehiclePhotoInlineFraming: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            orientationRow
-            zoomRow
+            Group {
+                orientationRow
+                if canRemoveBackground {
+                    backgroundButton
+                }
+                zoomRow
+            }
+            .disabled(isRemovingBackground)
             actionRow
         }
         .padding(.top, 2)
+        .task {
+            canRemoveBackground = await VehiclePhotoBackgroundRemover.hasBackground(workingImage)
+        }
+        .onDisappear { removalTask?.cancel() }
         .transition(reduceMotion ? .opacity : MilehoundMotion.softRiseTransition)
     }
 
@@ -79,6 +96,38 @@ struct VehiclePhotoInlineFraming: View {
         }
         .buttonStyle(VehiclePhotoPressStyle())
         .accessibilityLabel(label)
+    }
+
+    private var backgroundButton: some View {
+        Button(action: toggleBackground) {
+            HStack(spacing: 8) {
+                if isRemovingBackground {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: originalImage == nil ? "wand.and.stars" : "arrow.uturn.backward")
+                }
+                Text(backgroundButtonTitle)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.primary.opacity(0.85))
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: toolStripHeight)
+            .contentShape(Rectangle())
+            .glassChrome(cornerRadius: GlassTokens.chipRadius)
+        }
+        .buttonStyle(VehiclePhotoPressStyle())
+        .accessibilityIdentifier("vehicle.photo.background")
+    }
+
+    private var backgroundButtonTitle: String {
+        if isRemovingBackground { return L10n.pairingTabVehiclePhotoBackgroundRemoving }
+        return originalImage == nil
+            ? L10n.pairingTabVehiclePhotoBackgroundRemove
+            : L10n.pairingTabVehiclePhotoBackgroundRestore
     }
 
     private var zoomRow: some View {
@@ -180,7 +229,10 @@ struct VehiclePhotoInlineFraming: View {
     private var actionRow: some View {
         GeometryReader { geometry in
             HStack(spacing: 8) {
-                Button(action: onCancel) {
+                Button {
+                    removalTask?.cancel()
+                    onCancel()
+                } label: {
                     Text(L10n.cancel)
                         .font(.footnote.weight(.semibold))
                         .frame(maxWidth: .infinity)
@@ -205,6 +257,7 @@ struct VehiclePhotoInlineFraming: View {
                         )
                 }
                 .buttonStyle(VehiclePhotoPressStyle())
+                .disabled(isRemovingBackground)
             }
             .frame(width: geometry.size.width * 0.7)
             .frame(width: geometry.size.width, alignment: .center)
@@ -213,8 +266,43 @@ struct VehiclePhotoInlineFraming: View {
         .padding(.bottom, 14)
     }
 
+    private func toggleBackground() {
+        MilehoundHaptics.selection()
+        if let originalImage {
+            self.originalImage = nil
+            replaceImage(with: originalImage)
+            return
+        }
+        let source = workingImage
+        removalTask = Task {
+            defer { removalTask = nil }
+            do {
+                let cutout = try await VehiclePhotoBackgroundRemover.removeBackground(from: source)
+                guard !Task.isCancelled else { return }
+                originalImage = source
+                replaceImage(with: cutout)
+            } catch VehiclePhotoBackgroundRemover.RemoverError.noSubject {
+                guard !Task.isCancelled else { return }
+                AppErrorPresenter.shared.present(L10n.pairingTabVehiclePhotoBackgroundNoSubject)
+            } catch {
+                guard !Task.isCancelled else { return }
+                AppErrorPresenter.shared.present(L10n.pairingTabVehiclePhotoBackgroundFailed)
+            }
+        }
+    }
+
+    /// The cutout has its own size, so zoom and position start over.
+    private func replaceImage(with image: UIImage) {
+        withAnimation(reduceMotion ? nil : MilehoundMotion.photoSettle) {
+            workingImage = image
+            userScale = VehiclePhotoCropMath.defaultUserScale
+            offset = .zero
+        }
+    }
+
     private func applyOrientation(_ edit: VehiclePhotoCropMath.OrientationEdit) {
         MilehoundHaptics.selection()
+        originalImage = originalImage.map { VehiclePhotoCropMath.applying(edit, to: $0) }
         let next = VehiclePhotoCropMath.applying(edit, to: workingImage)
         if reduceMotion {
             workingImage = next

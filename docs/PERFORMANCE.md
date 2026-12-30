@@ -266,6 +266,7 @@ UTC offset is resolved once per trip instead of calling `Calendar.component(.hou
   `isPageActive` flag tied to the pager selection, so a `TabView` with five daily slides does not
   build all five Swift Charts when the section first appears — only the visible page (after the row
   scrolls into view). Vehicle cost charts use the same pattern via `VehicleCostSnapshotLoader`.
+- **Habits add no fetch.** `StatsHabitsBuilder` works on the rows the snapshot already loaded, inside `StatsSnapshotBuild` on the `@ModelActor`. The hour grid is one `Canvas`, and the running-distance lines are thinned to about 120 points each. A window over 92 days stays on rollups, so the hour and trip-length pages are hidden instead of loading every trip.
 - **Comparison surfaces stay off the tab-open critical path.** Month-over-month trends are
   `StatsTrend` values on the existing trip/cost snapshots (MTD is a *slice* of the already-fetched
   previous month — the fetch window is still `selected ∪ previous ∪ goalMonth`). Logged vehicle
@@ -311,6 +312,28 @@ about that notification make a plain `onReceive` wrong:
   runloop turn, including the main-thread save that a deletion performs. For that one turn the view
   still holds the deleted model in its own fetched array, and rendering a row from it is a crash
   rather than a glitch. `onStoreSave` uses a scheduler that runs immediately when already on main.
+
+A recording saves every 10 GPS points. Trips, Stats, Recap, and the vehicle fuel section show
+completed trips only, so they pass `ignoresRecordingBatches: true` and skip those saves.
+`StoreSaveChanges.recordingBatchTripID` decides from the notification's identifiers: only
+`TripPoint` inserts, no deletions, and one updated `Trip` that is the one being recorded (the batch
+also writes its running distance). Anything else in the same save, or a notification that cannot be
+read, reloads as before. `TripDetailView` keeps reloading on every save. Trips and Stats reload on
+`NSCalendarDayChanged`, because a drive across midnight no longer does it as a side effect.
+
+## Trips outside the list
+
+No screen holds the library in a `@Query`. Each one reads what it shows:
+
+| Screen | Read |
+|--------|------|
+| Settings | `TripStore.completedNewestFirst` when an export starts |
+| Notifications | One fetch by the inbox's trip IDs, again on `onStoreSave` |
+| Place picker | `PlaceSuggestionLoader` in a detached task (visit counts need every trip, so this is not paged); saving reads unfinished trips only |
+| Travel editor | `TravelJournalTripPage`: the opening selection plus 50 other trips per page |
+
+The travel editor saves from `TravelJournalTripPage.completed(ids:)`, never from the loaded rows, so
+a selected trip whose page is not loaded still counts.
 
 ## Daily rollups (schema V11+)
 

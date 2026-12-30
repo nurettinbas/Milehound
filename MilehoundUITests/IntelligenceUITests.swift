@@ -247,6 +247,13 @@ final class FuelStatusUITests: IntelligenceUITestCase {
         reveal(litres)
         XCTAssertTrue(litres.waitForExistence(timeout: uiTimeout))
         XCTAssertTrue(any("expense.fullTank").waitForExistence(timeout: 5))
+        let amount = any("expense.amount")
+        XCTAssertEqual(amount.frame.midY, litres.frame.midY, accuracy: 2, "Amount and litres share one row")
+        XCTAssertLessThan(amount.frame.maxX, litres.frame.minX)
+        let receipt = any("vehicles.care.expense.receipt.add")
+        XCTAssertTrue(receipt.exists)
+        XCTAssertGreaterThan(receipt.frame.minY, category.frame.minY, "Receipt sits under the category")
+        XCTAssertLessThan(receipt.frame.maxY, amount.frame.minY, "Receipt sits above the amount")
     }
 
     func testVehicleEditorHasTankCapacity() {

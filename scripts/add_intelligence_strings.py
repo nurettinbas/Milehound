@@ -270,10 +270,6 @@ STRINGS = {
     "vehicles.care.expense.full_tank": ("Filled to Full", "Depo Full"),
     "vehicles.care.expense.category.suggestion": ("Suggested category: %@", "Önerilen kategori: %@"),
     "vehicles.care.expense.receipt.scan.litres": ("Receipt shows %@ L", "Fişte %@ L okundu"),
-    "vehicles.care.expense.receipt.scan.litres.message": (
-        "This goes into Litres. Check it before you save.",
-        "Litre alanına yazılacak. Kaydetmeden önce kontrol et.",
-    ),
     "vehicles.tank_capacity": ("Tank Capacity", "Depo Hacmi"),
     "vehicles.tank_capacity.placeholder": ("L", "L"),
     "vehicles.fuel_status.section": ("Fuel Estimate", "Yakıt Tahmini"),
@@ -350,6 +346,38 @@ STRINGS = {
         "Değeri fotoğrafla karşılaştır. Yanlışsa kendin yaz.",
     ),
     "display_reading.not_found": ("No readable value found in this photo.", "Bu fotoğrafta okunabilir bir değer bulunamadı."),
+    "vehicles.care.expense.receipt.hint.fuel": (
+        "One photo fills the amount and the litres. It stays on this iPhone.",
+        "Tek fotoğrafla tutar ve litre dolar. Fotoğraf bu iPhone’da kalır.",
+    ),
+    "vehicles.care.expense.receipt.options": (
+        "Receipt options",
+        "Fiş seçenekleri",
+    ),
+    "vehicles.care.expense.receipt.attached.hint": (
+        "Tap to view",
+        "Görmek için dokun",
+    ),
+    "vehicles.care.expense.receipt.scan.litres.kept": (
+        "The litres you typed stay as they are.",
+        "Yazdığın litre değişmeyecek.",
+    ),
+    "vehicles.care.expense.receipt.scan.litres.missing": (
+        "No litres were found on this receipt",
+        "Bu fişte litre bulunamadı",
+    ),
+    "vehicles.care.expense.receipt.scan.litres.missing.message": (
+        "Type the litres in the form, or read the pump display.",
+        "Litreyi formda kendin yaz ya da pompa ekranını okut.",
+    ),
+    "vehicles.care.expense.receipt.scan.use_both": (
+        "Use Amount and Litres",
+        "Tutarı ve Litreyi Kullan",
+    ),
+    "vehicles.care.expense.receipt.scan.use_litres": (
+        "Use the Litres",
+        "Litreyi Kullan",
+    ),
     "display_reading.use": ("Use This Value", "Bu Değeri Kullan"),
 }
 

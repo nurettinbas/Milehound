@@ -31,6 +31,7 @@ struct VehicleExpenseEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shellPalette) private var shellPalette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable private var settings = AppSettings.shared
     @Query private var vehicles: [VehicleProfile]
     @Query private var expenses: [VehicleExpense]
@@ -43,6 +44,10 @@ struct VehicleExpenseEditorView: View {
     @State private var isReceiptViewerPresented = false
     @State private var isReceiptScanPresented = false
     @State private var isImportingReceipt = false
+    /// The photo picker has finished closing; a second sheet cannot open before that.
+    @State private var isReceiptSourceClosed = true
+    /// A new fuel receipt is read right away, once it is stored and the picker is gone.
+    @State private var isReceiptScanPending = false
     @State private var isPumpReaderPresented = false
     @State private var categorySuggestion: VehicleExpenseCategory?
     @FocusState private var focusedField: VehicleExpenseFocusedField?
@@ -109,7 +114,10 @@ struct VehicleExpenseEditorView: View {
                 guard !isReceiptViewerPresented else { return }
                 discardUnsavedReceipt()
             }
-            .sheet(isPresented: $isReceiptSourcePresented) {
+            .sheet(isPresented: $isReceiptSourcePresented, onDismiss: {
+                isReceiptSourceClosed = true
+                openPendingReceiptScan()
+            }) {
                 VehiclePhotoFlowSheet(
                     copy: .receipt,
                     onPicked: { image in
@@ -134,7 +142,8 @@ struct VehicleExpenseEditorView: View {
                         onDismiss: {
                             isReceiptScanPresented = false
                         },
-                        onFuelFields: activeDraft.category == .fuel ? { fields in
+                        keepsTypedLitres: activeDraft.hasTypedFuelVolume,
+                        onFuelFields: showsFuelFields ? { fields in
                             var next = draft ?? activeDraft
                             next.applyScannedFuel(fields)
                             draft = next
@@ -224,18 +233,23 @@ struct VehicleExpenseEditorView: View {
                     .glassRow(position: .first)
                 }
 
-                GlassFieldLabel(title: amountFieldTitle) {
-                    HStack {
-                        TextField("", text: draftBinding(\.amountText))
-                            .keyboardType(.numberPad)
-                            .writingToolsDisabledIfAvailable()
-                            .focused($focusedField, equals: .amount)
-                            .accessibilityIdentifier("expense.amount")
-                        Text(settings.fuelCurrency.symbol)
-                            .glassSecondaryInk()
+                receiptRow
+                    .glassRow(position: .middle)
+
+                figuresLayout {
+                    amountField
+                    if showsFuelFields {
+                        litresField
                     }
                 }
                 .glassRow(position: .middle)
+
+                if showsFuelFields {
+                    Toggle(L10n.string("vehicles.care.expense.full_tank"), isOn: draftBinding(\.isFullTank))
+                        .glassToggleStyle()
+                        .accessibilityIdentifier("expense.fullTank")
+                        .glassRow(position: .middle)
+                }
 
                 Stepper(
                     value: draftBinding(\.installmentCount),
@@ -245,32 +259,6 @@ struct VehicleExpenseEditorView: View {
                 }
                 .glassStepper()
                 .glassRow(position: .middle)
-
-                if activeDraft.category == .fuel, !activeDraft.isInstallmentPlan {
-                    GlassFieldLabel(title: L10n.string("vehicles.care.expense.fuel_volume")) {
-                        HStack {
-                            TextField("", text: draftBinding(\.fuelVolumeText))
-                                .keyboardType(.decimalPad)
-                                .focused($focusedField, equals: .fuelVolume)
-                                .writingToolsDisabledIfAvailable()
-                                .accessibilityIdentifier("expense.fuelVolume")
-                            Text(L10n.string("vehicles.care.expense.fuel_volume.unit"))
-                                .glassSecondaryInk()
-                            GlassToolbarCircleButton(systemName: "camera.viewfinder") {
-                                focusedField = nil
-                                isPumpReaderPresented = true
-                            }
-                            .accessibilityLabel(L10n.string("display_reading.pump.title"))
-                            .accessibilityIdentifier("expense.fuelVolume.read")
-                        }
-                    }
-                    .glassRow(position: .middle)
-
-                    Toggle(L10n.string("vehicles.care.expense.full_tank"), isOn: draftBinding(\.isFullTank))
-                        .glassToggleStyle()
-                        .accessibilityIdentifier("expense.fullTank")
-                        .glassRow(position: .middle)
-                }
 
                 if activeDraft.isInstallmentPlan, let preview = installmentPreviewText {
                     Text(preview)
@@ -334,24 +322,6 @@ struct VehicleExpenseEditorView: View {
                 }
             }
 
-            ExpenseReceiptSection(
-                fileName: activeDraft.receiptFileName,
-                isImporting: isImportingReceipt,
-                onAdd: {
-                    focusedField = nil
-                    isReceiptSourcePresented = true
-                },
-                onView: {
-                    focusedField = nil
-                    isReceiptViewerPresented = true
-                },
-                onScan: {
-                    focusedField = nil
-                    isReceiptScanPresented = true
-                },
-                onRemove: removeReceipt
-            )
-
             if expense != nil {
                 Section {
                     if expense?.isInstallment == true {
@@ -386,6 +356,74 @@ struct VehicleExpenseEditorView: View {
                 }
             }
         }
+    }
+
+    /// Litres belong to a one-shot fuel expense; installments and other categories hide them.
+    private var showsFuelFields: Bool {
+        activeDraft.category == .fuel && !activeDraft.isInstallmentPlan
+    }
+
+    /// Amount and litres share one row, half each. Accessibility text sizes stack them.
+    private var figuresLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: 12))
+    }
+
+    private var amountField: some View {
+        GlassFieldLabel(title: amountFieldTitle) {
+            HStack {
+                TextField("", text: draftBinding(\.amountText))
+                    .keyboardType(.numberPad)
+                    .writingToolsDisabledIfAvailable()
+                    .focused($focusedField, equals: .amount)
+                    .accessibilityLabel(amountFieldTitle)
+                    .accessibilityIdentifier("expense.amount")
+                Text(settings.fuelCurrency.symbol)
+                    .glassSecondaryInk()
+            }
+        }
+    }
+
+    private var litresField: some View {
+        GlassFieldLabel(title: L10n.string("vehicles.care.expense.fuel_volume")) {
+            HStack {
+                TextField("", text: draftBinding(\.fuelVolumeText))
+                    .keyboardType(.decimalPad)
+                    .focused($focusedField, equals: .fuelVolume)
+                    .writingToolsDisabledIfAvailable()
+                    .accessibilityLabel(L10n.string("vehicles.care.expense.fuel_volume"))
+                    .accessibilityIdentifier("expense.fuelVolume")
+                Text(L10n.string("vehicles.care.expense.fuel_volume.unit"))
+                    .glassSecondaryInk()
+            }
+        }
+    }
+
+    private var receiptRow: some View {
+        ExpenseReceiptRow(
+            fileName: activeDraft.receiptFileName,
+            isImporting: isImportingReceipt,
+            readsLitres: showsFuelFields,
+            onAdd: {
+                focusedField = nil
+                isReceiptSourceClosed = false
+                isReceiptSourcePresented = true
+            },
+            onView: {
+                focusedField = nil
+                isReceiptViewerPresented = true
+            },
+            onScan: {
+                focusedField = nil
+                isReceiptScanPresented = true
+            },
+            onReadPump: {
+                focusedField = nil
+                isPumpReaderPresented = true
+            },
+            onRemove: removeReceipt
+        )
     }
 
     private var navigationTitle: String {
@@ -525,10 +563,18 @@ struct VehicleExpenseEditorView: View {
                 if let orphan {
                     ExpenseReceiptStore.shared.remove(fileName: orphan)
                 }
+                isReceiptScanPending = showsFuelFields
+                openPendingReceiptScan()
             } catch {
                 AppErrorPresenter.shared.present(L10n.string("vehicles.care.expense.receipt.save_failed"))
             }
         }
+    }
+
+    private func openPendingReceiptScan() {
+        guard isReceiptScanPending, isReceiptSourceClosed, activeDraft.receiptFileName != nil else { return }
+        isReceiptScanPending = false
+        isReceiptScanPresented = true
     }
 
     private func removeReceipt() {

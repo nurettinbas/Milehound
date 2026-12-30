@@ -402,10 +402,6 @@ enum L10n {
     static var settingsReportProblemFailedTitle: String { string("settings.report_problem.failed.title") }
     static var settingsReportProblemFailedMessage: String { string("settings.report_problem.failed.message") }
     static var settingsPrivacyPolicy: String { string("settings.privacy_policy") }
-    static var settingsAcknowledgements: String { string("settings.acknowledgements") }
-    static var settingsAcknowledgementsSounds: String { string("settings.acknowledgements.sounds") }
-    static var settingsAcknowledgementsEdited: String { string("settings.acknowledgements.edited") }
-    static var settingsAcknowledgementsFooter: String { string("settings.acknowledgements.footer") }
     static var drivingSafetyNoticeTitle: String { string("recording.safety_notice.title") }
     static var drivingSafetyNoticeMessage: String { string("recording.safety_notice.message") }
     static var drivingSafetyNoticeConfirm: String { string("recording.safety_notice.confirm") }
@@ -647,6 +643,11 @@ enum L10n {
     static var pairingTabVehiclePhotoTapHint: String { string("pairing.tab.vehicle.photo.tap_hint") }
     static var pairingTabVehiclePhotoChoose: String { string("pairing.tab.vehicle.photo.choose") }
     static var pairingTabVehiclePhotoChooseSubtitle: String { string("pairing.tab.vehicle.photo.choose.subtitle") }
+    static var pairingTabVehiclePhotoBackgroundRemove: String { string("pairing.tab.vehicle.photo.background.remove") }
+    static var pairingTabVehiclePhotoBackgroundRemoving: String { string("pairing.tab.vehicle.photo.background.removing") }
+    static var pairingTabVehiclePhotoBackgroundRestore: String { string("pairing.tab.vehicle.photo.background.restore") }
+    static var pairingTabVehiclePhotoBackgroundNoSubject: String { string("pairing.tab.vehicle.photo.background.no_subject") }
+    static var pairingTabVehiclePhotoBackgroundFailed: String { string("pairing.tab.vehicle.photo.background.failed") }
     static var pairingTabVehiclePhotoCamera: String { string("pairing.tab.vehicle.photo.camera") }
     static var pairingTabVehiclePhotoCameraSubtitle: String { string("pairing.tab.vehicle.photo.camera.subtitle") }
     static var pairingTabVehiclePhotoRemove: String { string("pairing.tab.vehicle.photo.remove") }

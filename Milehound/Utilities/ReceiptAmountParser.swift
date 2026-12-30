@@ -38,6 +38,23 @@ struct ReceiptAmountScan: Equatable, Sendable {
     let best: ReceiptAmountCandidate
     let alternates: [ReceiptAmountCandidate]
     let confidence: Confidence
+
+    /// Litres and the unit price look like money but are not amounts. Rows with a total label always stay.
+    /// Nil when nothing else on the receipt can be the amount.
+    func excludingFuelFigures(_ fields: ReceiptFuelFields?) -> ReceiptAmountScan? {
+        let figures = [fields?.litres, fields?.unitPrice].compactMap { $0 }
+        guard !figures.isEmpty else { return self }
+        let kept = ([best] + alternates).filter { candidate in
+            candidate.keyword != nil
+                || !figures.contains { abs($0 - NSDecimalNumber(decimal: candidate.value).doubleValue) < 0.001 }
+        }
+        guard let first = kept.first else { return nil }
+        return ReceiptAmountScan(
+            best: first,
+            alternates: Array(kept.dropFirst()),
+            confidence: first == best ? confidence : .guessed
+        )
+    }
 }
 
 /// Picks the payable total from recognized receipt text with fixed rules. No model is involved.

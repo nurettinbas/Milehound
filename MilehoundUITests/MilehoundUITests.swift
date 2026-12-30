@@ -228,21 +228,6 @@ final class MilehoundUITests: MilehoundUITestCase {
         XCTAssertTrue(panel.waitForNonExistence(timeout: 10))
     }
 
-    func testSettingsAcknowledgementsCreditsTripSounds() {
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: uiTimeout))
-        settingsTab.tap()
-        let row = app.buttons["settings.acknowledgements"]
-        revealSettingsControl(row)
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        row.tap()
-
-        let startCredit = app.descendants(matching: .any)["acknowledgements.credit.trip_start"]
-        XCTAssertTrue(startCredit.waitForExistence(timeout: uiTimeout))
-        XCTAssertTrue(app.descendants(matching: .any)["acknowledgements.credit.trip_stop"].exists)
-        let author = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Edvvc")).firstMatch
-        XCTAssertTrue(author.exists)
-    }
-
     func testTravelsSegmentOpensJournalEmptyState() throws {
         XCTAssertTrue(tripsTab.waitForExistence(timeout: uiTimeout))
         let segment = app.segmentedControls["trips.segment"]

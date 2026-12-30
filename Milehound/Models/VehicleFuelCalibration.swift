@@ -16,6 +16,9 @@ final class VehicleFuelCalibration {
     var transientWeight: Double
     var coldWeight: Double
     var updatedAt: Date
+    /// Bias inside the volumes of trips that carry no `Trip.fuelCalibrationBias`. Written once, at the
+    /// first rebuild after schema V28, before the bias moves on.
+    var legacyTripBias: Double?
 
     init(vehicleID: UUID) {
         self.vehicleID = vehicleID

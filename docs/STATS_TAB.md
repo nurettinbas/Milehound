@@ -38,7 +38,7 @@ On phone and wide layouts the filter row is one full-width `glassCard` — no ex
 - **Two columns** at standard Dynamic Type; **one column** at accessibility sizes. Each field’s tap target is at least 44 pt.
 - **Clear All** appears only when something is not the default. It clears category / vehicle / place / travel, sets the period back to Last 7 days, and restores the default month and custom dates. Reduce Motion skips the reveal animation.
 
-VoiceOver reads each field’s title and current value. Identifiers: `stats.filters.card`, `stats.filters.clear`, `stats.filters.period.{week|month|custom}`, `stats.filters.{category|vehicle|place|journal}`, `stats.section.{summary|daily|weekday|mix|vehicles|categories}`.
+VoiceOver reads each field’s title and current value. Identifiers: `stats.filters.card`, `stats.filters.clear`, `stats.filters.period.{week|month|custom}`, `stats.filters.{category|vehicle|place|journal}`, `stats.section.{summary|vehicles|daily|weekday|habits|mix|categories}`.
 
 ## Summary skeleton
 
@@ -48,12 +48,16 @@ Previous-period values from comparison live on the hero and on tiles that have a
 
 Summary nested tiles also include average trip distance (beside average duration), moving time (beside total stop), night km (beside the night-distance percent), driving days (`12 / 30`), and busiest day (`14 Sep · 42 km`). Driving days counts calendar days with at least one trip over the days shown on the daily charts. Last 7 days is today plus the previous six calendar days — not a 7×24h window (which spans eight dates).
 
-Daily pager pages include trip count and, when the period has any night km, a night-distance bar. Two more full-width pagers sit after Daily trends, before vehicle compare:
+Daily pager pages include trip count and, when the period has any night km, a night-distance bar. **By vehicle** (logged expenses and the vehicle donuts) is the first chart card, right after the summary and above Daily trends. Three more full-width pagers sit after Daily trends, before categories:
 
 - **By weekday** — Mon–Sun distance and duration bars (`firstWeekday` order). Hidden when every weekday is zero.
+- **Habits** — each page asks a question and answers it in words above the chart:
+  - *When do I drive most?* Weekday × two-hour grid of time on the road. A drive that spans two slots counts in both.
+  - *Am I driving more than before?* Running distance against the previous period, compared on the same day number. The current line stops at today; the previous line shows the whole month.
+  - *How long are my trips?* Trip count for 0–5, 5–15, 15–50, and 50+ km.
 - **Split** — night vs day km, moving vs stopped time, and fuel-factor volume donuts (same `statsDonutPage` chrome as vehicle/category). Hidden when the period has no tracked km, duration, or fuel-factor volumes. Mixed litre+kWh filters hide the fuel-factor page.
 
-Hour-of-day heatmaps and single-trip “longest trip” are out of scope: daily rollups have no hour or per-trip identity. Frequent routes stay on Recap.
+Daily rollups have no hour or per-trip identity. When the fetch window passes 92 days and the snapshot is built from them, Habits keeps only the running-distance page. Single-trip “longest trip” is out of scope. Frequent routes stay on Recap.
 
 Estimated fuel on the summary tile and the daily dual Avg / Est. chart is the GPS-adjusted `dynamicFuelCost` (see [Fuel estimation](FUEL_ESTIMATION.md)). After a formula change, launch backfill rewrites stored trip values first; daily rollups rebuild only when that walk has finished. Avg fuel, month forecast, and year recap stay on catalog `estimatedFuelCost`.
 
@@ -64,6 +68,6 @@ Logged vehicle expenses (Capsule bars, not Swift Charts) is its **own** full-wid
 ## What stays deferred
 
 - `StatsSnapshotLoader` / `VehicleCostSnapshotLoader` on `@ModelActor`. Fetch window remains `selected ∪ previous ∪ goalMonth`.
-- `StatsDeferredChart` / `StatsDeferredContent` + `isPageActive` — only the visible pager slide mounts Swift Charts (daily, weekday, split, vehicle, category).
+- `StatsDeferredChart` / `StatsDeferredContent` + `isPageActive` — only the visible pager slide mounts Swift Charts (daily, weekday, habits, split, vehicle, category).
 
 See [PERFORMANCE.md](PERFORMANCE.md) Stats tab section.

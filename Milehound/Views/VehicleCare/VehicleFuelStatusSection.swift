@@ -52,7 +52,7 @@ private struct VehicleFuelInsightLoader: ViewModifier {
                 guard loads else { return }
                 insight = await MilehoundQueryEngine.shared.fuelInsight(vehicleID: vehicleID)
             }
-            .onStoreSave { reloadToken &+= 1 }
+            .onStoreSave(ignoresRecordingBatches: true) { reloadToken &+= 1 }
     }
 }
 

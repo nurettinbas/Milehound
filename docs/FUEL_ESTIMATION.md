@@ -78,7 +78,7 @@ Written (never touches `estimatedFuelCost` or GPS points):
 
 - trip end, edit save, merge, cleanup, orphan finalize → `TripDerivedMetrics.recomputeFuel` (looks up the previous trip on the same vehicle)
 - launch backfill → `TripDerivedBackfillService` (`milehound.derived.dynamicFuelVersion`, currently **6**), in vehicle + `startedAt` order
-- opening a completed trip also rewrites that trip’s stored Est. so the detail screen is not waiting on launch backfill
+- opening a completed trip rewrites its stored Est. only when it was saved on an older formula version, so the detail screen is not waiting on launch backfill
 - changing a trip’s time / distance / vehicle, or deleting / merging it, recomputes the **next** completed trip on that car (`TripFuelDependencyService`) so soak stays correct
 
 Read:
@@ -109,11 +109,14 @@ A fuel expense can carry `fuelVolume` (litres or kWh) and `isFullTank`; the vehi
 - **Measured intervals** (`FillUpIntervalCalibrator`): between two full fills, litres = every fill after the first full one up to and including the next full one; km = trips started inside that window. Intervals under 50 km or outside 1.5–40 L/100 are dropped. An interval gets an estimate only when trips with an estimate cover at least 80% of its km.
 - **Deviation line**: over the last five usable intervals (ratio 0.5–2.0), `measured ÷ estimated − 1`. Needs two intervals (three full fills). Shown on the vehicle fuel card; ±2% reads as on target.
 - **Bias**: usable intervals join the trip samples in `combinedBiasLog`, weighted by km/100 (1–5).
+- **Forward only**: saving or deleting litres re-learns the calibration in the background (`TripFuelRecomputeScheduler`, detached from the main thread). Finished trips are not re-estimated; the new bias applies to trips estimated afterwards. Editing a trip re-estimates that trip and the next one. Each trip stores the bias inside its estimate (`fuelCalibrationBias`), and the rebuild divides it out.
 - **Tank level** (`FuelTankLevelEstimator`): start at capacity on the last full fill, add later partial fills (clamped to capacity), subtract each later trip's estimate (or km × L/100 when it has none). L/100 is the last measured interval when one exists (**measured**), else the vehicle setting (**setting**). Range = litres ÷ L/100 × 100. Below 15% is low.
 - Without a tank size the card shows litres used since the last full fill.
 - Litres can come from a pump QR, the receipt text (`45,23 LT`), or a pump-display photo (`DisplayReadingParser`), always confirmed by the user.
 
 ## Schema / user data
+
+Schema **V28** adds optional `Trip.fuelCalibrationBias` and `VehicleFuelCalibration.legacyTripBias`. Existing rows open with `nil`; the first rebuild records the old bias once on the calibration row, and trips are not rewritten.
 
 Schema **V26** adds optional `VehicleExpense.fuelVolume`, `VehicleExpense.isFullTank`, and `VehicleProfile.fuelTankCapacityLitres`. Existing rows open with `nil`; nothing is renamed or backfilled, and the store is not reset.
 

@@ -343,6 +343,6 @@ final class TripTitleMigrationTests: XCTestCase {
         XCTAssertEqual(trips.map(\.label), ["Old label", nil])
         XCTAssertTrue(trips.allSatisfy { $0.labelOriginRaw == nil })
         XCTAssertTrue(TripTitleBuilder.isUserTitle(.init(trip: trips[0])), "Old labels stay the user's")
-        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 27)
+        XCTAssertEqual(ModelContainerFactory.currentSchemaVersion, 28)
     }
 }

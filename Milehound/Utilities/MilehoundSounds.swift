@@ -116,17 +116,24 @@ private final class SoundEngine: @unchecked Sendable {
             }
         }
         live.append(clip)
-        clip.start()
+        guard clip.start() else {
+            clip.shutdown()
+            live.removeAll { $0 === clip }
+            // The system may have closed the session since the last cue; open it again next time.
+            sessionReady = false
+            return
+        }
     }
 }
 
-private final class CueClip: @unchecked Sendable {
+final class CueClip: @unchecked Sendable {
+    /// Called once the cue has been heard to its end, not when its data has been read.
     var onFinished: (@Sendable () -> Void)?
 
     private var file: AudioFileID?
     private var audioQueue: AudioQueueRef?
     private var format = AudioStreamBasicDescription()
-    private var didFinish = false
+    private var didRequestStop = false
 
     func open(url: URL) -> Bool {
         var opened: AudioFileID?
@@ -162,6 +169,7 @@ private final class CueClip: @unchecked Sendable {
         }
         audioQueue = created
         applyMagicCookie(from: opened, to: created)
+        AudioQueueAddPropertyListener(created, kAudioQueueProperty_IsRunning, cueRunningChanged, userData)
 
         let packets = UInt32(packetCount)
         var maxPacket: UInt32 = 0
@@ -209,24 +217,30 @@ private final class CueClip: @unchecked Sendable {
         return true
     }
 
-    func start() {
-        guard let audioQueue else { return }
-        AudioQueueStart(audioQueue, nil)
+    func start() -> Bool {
+        guard let audioQueue else { return false }
+        return AudioQueueStart(audioQueue, nil) == noErr
     }
 
-    func bufferFinished() {
-        guard !didFinish else { return }
-        didFinish = true
-        if let audioQueue {
-            AudioQueueStop(audioQueue, false)
-        }
+    /// The queue hands the buffer back as soon as it is decoded, long before the sound is over.
+    /// Ask for a stop that lets the queued audio play out; `runningChanged` reports the real end.
+    func bufferFinished(_ queue: AudioQueueRef) {
+        guard !didRequestStop else { return }
+        didRequestStop = true
+        AudioQueueStop(queue, false)
+    }
+
+    func runningChanged(_ queue: AudioQueueRef) {
+        var isRunning: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioQueueGetProperty(queue, kAudioQueueProperty_IsRunning, &isRunning, &size) == noErr,
+              isRunning == 0 else { return }
         let notify = onFinished
         onFinished = nil
         notify?()
     }
 
     func shutdown() {
-        didFinish = true
         onFinished = nil
         if let audioQueue {
             self.audioQueue = nil
@@ -267,5 +281,14 @@ private func cueBufferFinished(
     buffer: AudioQueueBufferRef
 ) {
     guard let userData else { return }
-    Unmanaged<CueClip>.fromOpaque(userData).takeUnretainedValue().bufferFinished()
+    Unmanaged<CueClip>.fromOpaque(userData).takeUnretainedValue().bufferFinished(queue)
+}
+
+private func cueRunningChanged(
+    userData: UnsafeMutableRawPointer?,
+    queue: AudioQueueRef,
+    property: AudioQueuePropertyID
+) {
+    guard let userData else { return }
+    Unmanaged<CueClip>.fromOpaque(userData).takeUnretainedValue().runningChanged(queue)
 }

@@ -11,10 +11,10 @@ struct PlacePickerView: View {
   @Environment(\.modelContext) private var modelContext
   @Environment(\.dismiss) private var dismiss
   @Environment(LocationService.self) private var locationService
-  @Query(sort: \Trip.startedAt, order: .reverse) private var trips: [Trip]
   @Query private var places: [SavedPlace]
   @Bindable private var settings = AppSettings.shared
 
+  @State private var suggestions: [PlaceSuggestion] = []
   @State private var name = ""
   @State private var kind: SavedPlaceKind = .home
   @State private var isPrivacyZone = false
@@ -125,14 +125,15 @@ struct PlacePickerView: View {
     return GlassRowPosition.index(index, in: rows.count)
   }
 
-  private var suggestions: [(name: String, coordinate: CLLocationCoordinate2D, visits: Int)] {
-    // Skip expensive frequent-route scan when opening from a trip seed.
-    guard !isSeededFromDraft, !isEditing else { return [] }
-    return FrequentRoutesService.placeSuggestions(
-      from: trips,
-      places: places,
+  private func loadSuggestions() async {
+    // Skip the library scan when opening from a trip seed.
+    guard !isSeededFromDraft, !isEditing else { return }
+    let loaded = await PlaceSuggestionLoader.load(
+      container: modelContext.container,
       privacyRadius: settings.privacyRadiusMeters
     )
+    guard !Task.isCancelled else { return }
+    suggestions = loaded
   }
 
   var body: some View {
@@ -272,6 +273,7 @@ struct PlacePickerView: View {
       moveCamera(to: selectedCoordinate, animated: false)
       refreshLocationDetails()
     }
+    .task { await loadSuggestions() }
     .onDisappear {
       geocodeTask?.cancel()
       nearbyTask?.cancel()
@@ -773,7 +775,7 @@ struct PlacePickerView: View {
     refreshLocationDetails()
   }
 
-  private func applySuggestion(_ suggestion: (name: String, coordinate: CLLocationCoordinate2D, visits: Int)) {
+  private func applySuggestion(_ suggestion: PlaceSuggestion) {
     name = suggestion.name
     suggestedName = suggestion.name
     moveCamera(to: suggestion.coordinate)
@@ -815,8 +817,10 @@ struct PlacePickerView: View {
       allPlaces.append(savedPlace)
     }
 
+    // Only the trip being recorded is labelled here; its rows belong to the main context.
+    // Finished trips are relabelled off the main thread below.
     PlaceMatchingService.rematchTrips(
-      trips,
+      TripStore.orphans(from: modelContext),
       places: allPlaces,
       privacyRadius: settings.privacyRadiusMeters,
       suggestionsEnabled: settings.smartCategorySuggestionsEnabled,
@@ -826,6 +830,11 @@ struct PlacePickerView: View {
     try? modelContext.save()
     ToastPresenter.shared.show(.placeSaved)
     onSaved?(trimmedName)
+    // After `onSaved`: it may save a trip too, and the worker must read that version.
+    SavedPlaceRematchScheduler.shared.schedule(
+      container: modelContext.container,
+      options: .current
+    )
     dismiss()
   }
 }

@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import SwiftData
 
 struct FrequentRoute: Identifiable, Hashable {
     let id: String
@@ -8,6 +9,48 @@ struct FrequentRoute: Identifiable, Hashable {
     let startDisplay: String
     let endDisplay: String
     let count: Int
+}
+
+/// A spot visited often that is not a saved place yet.
+struct PlaceSuggestion: Equatable, Sendable {
+    let name: String
+    let latitude: Double
+    let longitude: Double
+    let visits: Int
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+/// Visit counts need the whole library, so the read and the count both stay off the main thread.
+enum PlaceSuggestionLoader {
+    static func load(container: ModelContainer, privacyRadius: Double) async -> [PlaceSuggestion] {
+        await Task.detached(priority: .userInitiated) {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            guard
+                let places = try? context.fetch(FetchDescriptor<SavedPlace>()),
+                // Newest first: the latest trip names the suggestion.
+                let trips = try? context.fetch(FetchDescriptor<Trip>(
+                    predicate: #Predicate { $0.endedAt != nil },
+                    sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
+                ))
+            else { return [] }
+            return FrequentRoutesService.placeSuggestions(
+                from: trips,
+                places: places,
+                privacyRadius: privacyRadius
+            ).map {
+                PlaceSuggestion(
+                    name: $0.name,
+                    latitude: $0.coordinate.latitude,
+                    longitude: $0.coordinate.longitude,
+                    visits: $0.visits
+                )
+            }
+        }.value
+    }
 }
 
 enum FrequentRoutesService {

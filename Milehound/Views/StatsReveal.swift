@@ -8,10 +8,11 @@ enum StatsEntranceCard: String, CaseIterable {
     case goal
     case period
     case metrics
+    case vehicles
     case daily
     case weekday
+    case habits
     case mix
-    case vehicles
     case categories
 
     var motion: CardEntranceMotion {
@@ -23,6 +24,7 @@ enum StatsEntranceCard: String, CaseIterable {
         case .metrics: .rise
         case .daily: CardEntranceMotion(x: -1.3, y: 0.7)
         case .weekday: CardEntranceMotion(x: 1.3, y: 0.7)
+        case .habits: CardEntranceMotion(x: -1.3, y: 0.4)
         case .mix: CardEntranceMotion(x: 0, y: 0.5, extraScale: 0.07, anchor: .center)
         // Drives in from the side.
         case .vehicles: CardEntranceMotion(x: -2.4, y: 0)
@@ -123,7 +125,7 @@ private struct StatsChartMaskModifier: ViewModifier {
 
     private var style: StatsRevealShape.Style {
         switch card {
-        case .daily: .wave
+        case .daily, .habits: .wave
         case .weekday: .crest
         case .mix: .sweep
         case .vehicles: .iris

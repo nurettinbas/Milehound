@@ -216,6 +216,15 @@ struct TripListView: View {
         debouncedSearchText = search
     }
 
+    /// Midnight with the list on screen. A recording's saves no longer reload it by accident,
+    /// so the day-based titles, filters, and due dates move here.
+    private func handleDayChange() {
+        guard didInitialLoad, !DeleteConfirmPresenter.shared.isProgressVisible else { return }
+        reloadTrips()
+        careSummary.refresh(in: modelContext)
+        refreshListAggregates()
+    }
+
     /// Section titles move with the calendar day. Regroup the rows already in memory.
     private func regroupLoadedTripsIfDayChanged() {
         let today = Calendar.current.startOfDay(for: Date())
@@ -1740,7 +1749,7 @@ struct TripListView: View {
         content: Content
     ) -> some View {
         content
-            .onStoreSave {
+            .onStoreSave(ignoresRecordingBatches: true) {
                 // Merge saves from a background actor; rebuilding the list under that lock
                 // is the hitch. Progress overlay lives on the root host — do not read it
                 // into this view's body.
@@ -1764,6 +1773,12 @@ struct TripListView: View {
                     guard !Task.isCancelled else { return }
                     refreshListAggregates()
                 }
+            }
+            .onReceive(
+                // Posted off the main thread; `onReceive` needs the publisher itself on main.
+                NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)
+            ) { _ in
+                Task { @MainActor in handleDayChange() }
             }
             .onChange(of: pageFilters) { _, _ in
                 resetPagingAndReload()

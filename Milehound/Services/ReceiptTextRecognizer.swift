@@ -17,6 +17,10 @@ struct ReceiptTextLine: Equatable, Sendable {
     var source: ReceiptTextSource = .accurate
     /// Long integers on the line with their own boxes. Filled for display photos only.
     var digitRuns: [DigitRun] = []
+    /// Tilted corners from Vision. Nil when the source only had a box.
+    var corners: ReceiptQuad? = nil
+
+    var quad: ReceiptQuad { corners ?? ReceiptQuad(box) }
 
     struct DigitRun: Equatable, Sendable {
         let digits: String
@@ -79,7 +83,14 @@ enum ReceiptTextRecognizer {
                 width: vision.width,
                 height: vision.height
             )
-            return ReceiptTextLine(text: candidate.string, box: box)
+            let corners = ReceiptQuad(
+                topLeft: observation.topLeft,
+                topRight: observation.topRight,
+                bottomRight: observation.bottomRight,
+                bottomLeft: observation.bottomLeft
+            )
+            .map { CGPoint(x: $0.x, y: 1 - $0.y) }
+            return ReceiptTextLine(text: candidate.string, box: box, corners: corners)
         }
         return ReceiptVisionResult(lines: lines, barcodePayloads: payloads)
     }
@@ -198,7 +209,7 @@ enum ReceiptTextRecognizer {
     }
 }
 
-private extension CGImagePropertyOrientation {
+extension CGImagePropertyOrientation {
     init(_ orientation: UIImage.Orientation) {
         switch orientation {
         case .up: self = .up

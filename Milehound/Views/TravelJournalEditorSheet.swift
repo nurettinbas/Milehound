@@ -38,10 +38,14 @@ struct TravelJournalEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Query(filter: #Predicate<Trip> { $0.endedAt != nil }, sort: \Trip.startedAt, order: .reverse)
-    private var completedTrips: [Trip]
 
     @State var draft: TravelJournalEditorDraft
+    // Paged instead of a `@Query`: the sheet must not load the whole library to open.
+    @State private var loadedTrips: [Trip] = []
+    @State private var hasMoreTrips = false
+    @State private var tripLimit = TravelJournalTripPage.pageSize
+    /// The selection the sheet opened with; `nil` until the first load.
+    @State private var pinnedTripIDs: Set<UUID>?
     @FocusState private var focusedField: TravelJournalEditorFocusedField?
 
     private var focusedFieldTitle: String {
@@ -128,7 +132,24 @@ struct TravelJournalEditorSheet: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .glassListRow()
                     }
+                    if hasMoreTrips {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .accessibilityLabel(L10n.string("trips.loading_more"))
+                            .onAppear(perform: loadNextTripPage)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
                 }
+            }
+            .onAppear {
+                guard pinnedTripIDs == nil else { return }
+                pinnedTripIDs = draft.selectedTripIDs
+                reloadTrips()
+            }
+            .onStoreSave(ignoresRecordingBatches: true) {
+                reloadTrips()
             }
             .glassListChrome()
             .dismissKeyboardOnTap(focus: $focusedField)
@@ -165,13 +186,29 @@ struct TravelJournalEditorSheet: View {
     }
 
     private var selectableTrips: [Trip] {
-        let trips = completedTrips.filter { trip in
-            trip.journalID == nil || trip.journalID == draft.existing?.id || draft.selectedTripIDs.contains(trip.id)
-        }
-        // Query is already newest-first; keep that order inside each group.
-        let selected = trips.filter { draft.selectedTripIDs.contains($0.id) }
-        let unselected = trips.filter { !draft.selectedTripIDs.contains($0.id) }
-        return selected + unselected
+        TravelJournalTripPage.rows(
+            from: loadedTrips,
+            selectedIDs: draft.selectedTripIDs,
+            journalID: draft.existing?.id
+        )
+    }
+
+    private func reloadTrips() {
+        guard let pinnedTripIDs else { return }
+        let page = try? TravelJournalTripPage.fetch(
+            journalID: draft.existing?.id,
+            pinnedIDs: pinnedTripIDs,
+            limit: tripLimit,
+            in: modelContext
+        )
+        loadedTrips = page?.trips ?? []
+        hasMoreTrips = page?.hasMore ?? false
+    }
+
+    private func loadNextTripPage() {
+        guard hasMoreTrips else { return }
+        tripLimit += TravelJournalTripPage.pageSize
+        reloadTrips()
     }
 
     private func dismissEditorKeyboard() {
@@ -194,6 +231,14 @@ struct TravelJournalEditorSheet: View {
             ToastPresenter.shared.show(.journalTitleRequired)
             return
         }
+        // Before any write: a failed read must not save the travel without its trips.
+        let members: [Trip]
+        do {
+            members = try TravelJournalTripPage.completed(ids: draft.selectedTripIDs, in: modelContext)
+        } catch {
+            AppErrorPresenter.shared.present(error.localizedDescription)
+            return
+        }
         let journal: TravelJournal
         if let existing = draft.existing {
             journal = existing
@@ -204,7 +249,6 @@ struct TravelJournalEditorSheet: View {
             modelContext.insert(journal)
         }
 
-        let members = completedTrips.filter { draft.selectedTripIDs.contains($0.id) }
         let currentMembers = journal.trips
         for trip in currentMembers where !draft.selectedTripIDs.contains(trip.id) {
             TravelJournalTotals.assign(trip: trip, to: nil, in: modelContext)

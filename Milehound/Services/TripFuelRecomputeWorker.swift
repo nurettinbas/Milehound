@@ -1,13 +1,15 @@
 import Foundation
 import SwiftData
 
-/// Rebuilds one vehicle's fuel calibration and re-estimates its trips off the main actor.
-/// Both steps read every trip's GPS points, which used to freeze the edit panel on long histories.
+/// Re-learns one vehicle's fuel calibration. Reads the GPS points of measured trips; writes only the
+/// calibration row, never a trip.
+///
+/// Call it from a detached task. A `@ModelActor` runs on the main thread when a main-actor task
+/// awaits it, which froze the expense form on Save.
 @ModelActor
 actor TripFuelRecomputeWorker {
-    func recompute(vehicleID: UUID) {
+    func rebuildCalibration(vehicleID: UUID) {
         TripFuelCalibrationService.rebuild(for: vehicleID, in: modelContext)
-        TripFuelCalibrationService.recomputeVehicleTrips(vehicleID: vehicleID, in: modelContext)
         try? modelContext.save()
     }
 }
@@ -19,7 +21,6 @@ final class TripFuelRecomputeScheduler {
 
     private var running: Set<UUID> = []
     private var pending: Set<UUID> = []
-    private var worker: TripFuelRecomputeWorker?
     private let container: () -> ModelContainer
 
     init(container: @escaping () -> ModelContainer = { AppServices.modelContainer }) {
@@ -27,27 +28,25 @@ final class TripFuelRecomputeScheduler {
     }
 
     /// Call after the main context saved the change that moved the calibration inputs.
-    func schedule(vehicleID: UUID, onFinished: (@MainActor () -> Void)? = nil) {
+    func schedule(vehicleID: UUID, onFinished: (@Sendable @MainActor () -> Void)? = nil) {
         guard !running.contains(vehicleID) else {
             pending.insert(vehicleID)
             return
         }
         running.insert(vehicleID)
-        let worker = resolvedWorker()
-        Task(priority: .utility) { @MainActor in
-            await worker.recompute(vehicleID: vehicleID)
-            self.running.remove(vehicleID)
-            onFinished?()
-            if self.pending.remove(vehicleID) != nil {
-                self.schedule(vehicleID: vehicleID, onFinished: onFinished)
-            }
+        let container = container()
+        Task.detached(priority: .utility) {
+            // A new worker per run: its context must not hold rows from before the latest save.
+            await TripFuelRecomputeWorker(modelContainer: container).rebuildCalibration(vehicleID: vehicleID)
+            await self.finish(vehicleID: vehicleID, onFinished: onFinished)
         }
     }
 
-    private func resolvedWorker() -> TripFuelRecomputeWorker {
-        if let worker { return worker }
-        let created = TripFuelRecomputeWorker(modelContainer: container())
-        worker = created
-        return created
+    private func finish(vehicleID: UUID, onFinished: (@Sendable @MainActor () -> Void)?) {
+        running.remove(vehicleID)
+        onFinished?()
+        if pending.remove(vehicleID) != nil {
+            schedule(vehicleID: vehicleID, onFinished: onFinished)
+        }
     }
 }

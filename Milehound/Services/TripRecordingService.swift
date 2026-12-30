@@ -110,6 +110,13 @@ final class TripRecordingService {
 
     var activeTripID: UUID? { activeTrip?.id }
 
+    /// Store identity of the trip being recorded. `nil` once the trip has an end date, so the save
+    /// that finishes a recording always reloads the views that skip its GPS batches.
+    var liveTripPersistentID: PersistentIdentifier? {
+        guard let activeTrip, activeTrip.endedAt == nil else { return nil }
+        return activeTrip.persistentModelID
+    }
+
     private let locationService: LocationService
     private let settings: AppSettings
     private var displaySampler = RecordingDisplaySampler()

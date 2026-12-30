@@ -453,7 +453,11 @@ struct PairingVehicleEditorForm: View {
     private var framingImageBinding: Binding<UIImage> {
         Binding(
             get: { cropSourceImage ?? UIImage() },
-            set: { cropSourceImage = $0 }
+            set: {
+                // A background removal can finish after framing was cancelled.
+                guard isFraming else { return }
+                cropSourceImage = $0
+            }
         )
     }
 

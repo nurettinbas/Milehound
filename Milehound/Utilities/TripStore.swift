@@ -11,6 +11,14 @@ enum TripStore {
         all(from: context).filter(isCompleted)
     }
 
+    /// Every finished trip, newest first. For one-off reads such as an export, never a view body.
+    static func completedNewestFirst(from context: ModelContext) throws -> [Trip] {
+        try context.fetch(FetchDescriptor<Trip>(
+            predicate: #Predicate { $0.endedAt != nil },
+            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
+        ))
+    }
+
     static func completedSince(_ date: Date, from context: ModelContext) -> [Trip] {
         let descriptor = FetchDescriptor<Trip>(
             predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= date }

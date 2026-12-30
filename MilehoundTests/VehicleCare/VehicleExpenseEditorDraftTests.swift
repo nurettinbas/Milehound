@@ -66,4 +66,24 @@ final class VehicleExpenseEditorDraftTests: XCTestCase {
         XCTAssertEqual(draft.amountText, "1492")
         XCTAssertEqual(draft.amount, 1_492)
     }
+
+    func testReceiptFillsAmountAndLitresAndANewerReceiptReplacesBoth() {
+        var draft = VehicleExpenseEditorDraft(category: .fuel)
+        draft.applyScannedFuel(ReceiptFuelFields(litres: 40.25, source: .text))
+        draft.applyScannedAmount(1_697)
+        XCTAssertEqual(draft.fuelVolume ?? 0, 40.25, accuracy: 0.001)
+        XCTAssertEqual(draft.amount, 1_697)
+        XCTAssertFalse(draft.hasTypedFuelVolume)
+
+        draft.applyScannedFuel(ReceiptFuelFields(litres: 31.5, source: .text))
+        XCTAssertEqual(draft.fuelVolume ?? 0, 31.5, accuracy: 0.001)
+    }
+
+    func testReceiptNeverReplacesTypedLitres() {
+        var draft = VehicleExpenseEditorDraft(category: .fuel)
+        draft.fuelVolumeText = "20"
+        XCTAssertTrue(draft.hasTypedFuelVolume)
+        draft.applyScannedFuel(ReceiptFuelFields(litres: 40.25, source: .text))
+        XCTAssertEqual(draft.fuelVolumeText, "20")
+    }
 }

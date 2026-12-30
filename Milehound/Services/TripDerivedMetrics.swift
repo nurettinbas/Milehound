@@ -96,6 +96,7 @@ enum TripDerivedMetrics {
         // after two minutes below 2 km/h — the same signature as a long light or queue — and
         // the recorder drops stationary fixes, so the pin sits on a GPS hole. Treating that as
         // engine-off made short city trips report *below* catalog average.
+        let calibration = TripFuelCalibrationService.snapshot(for: trip.vehicleID, in: trip.modelContext)
         let estimate = TripFuelEstimate.compute(
             points: trip.sortedPoints,
             distanceMeters: trip.distanceMeters,
@@ -104,10 +105,7 @@ enum TripDerivedMetrics {
             fuelType: trip.fuelTypeSnapshot ?? resolvedType,
             durationSeconds: trip.duration,
             thermal: thermalInput(for: trip),
-            calibration: TripFuelCalibrationService.snapshot(
-                for: trip.vehicleID,
-                in: trip.modelContext
-            )
+            calibration: calibration
         )
         trip.dynamicFuelCost = estimate.dynamicCost
         trip.dynamicFuelVolume = estimate.dynamicVolume
@@ -119,6 +117,7 @@ enum TripDerivedMetrics {
         trip.fuelTransientVolume = estimate.breakdown.transientDelta
         trip.fuelColdStartVolume = estimate.breakdown.coldStartLitres
         trip.fuelTrafficScore = estimate.trafficScore
+        trip.fuelCalibrationBias = calibration.appliedBias
         trip.dynamicFuelModelVersion = TripFuelEstimate.currentModelVersion
     }
 
@@ -158,10 +157,14 @@ enum TripDerivedMetrics {
     /// Rewrites stored GPS fuel for a completed trip the user is looking at, so a stale
     /// `dynamicFuelCost` does not sit on screen until launch backfill finishes (or if that
     /// walk already marked itself done on an older formula). Avg fuel is untouched.
+    /// A trip already on the current formula keeps its estimate: newer calibration is for later trips only.
     @MainActor
     @discardableResult
     static func refreshPersistedFuel(for trip: Trip, in context: ModelContext) -> Bool {
         guard trip.endedAt != nil else { return false }
+        if trip.dynamicFuelModelVersion == TripFuelEstimate.currentModelVersion, trip.dynamicFuelVolume != nil {
+            return false
+        }
         let previous = TripRollupService.snapshot(of: trip)
         let before = trip.dynamicFuelCost
         let beforeVolume = trip.dynamicFuelVolume
@@ -179,8 +182,9 @@ enum TripDerivedMetrics {
     /// Mirrors the fields `TripListViewModel.matchesSearch` scans, folded once up front so
     /// filtering never has to resolve place names or coordinates per keystroke.
     static func refreshSearchIndex(for trip: Trip, places: [SavedPlace], privacyRadius: Double) {
-        trip.searchIndex = SearchFolding.fold(
+        let index = SearchFolding.fold(
             TripListViewModel.searchCorpus(for: trip, places: places, privacyRadius: privacyRadius)
         )
+        if trip.searchIndex != index { trip.searchIndex = index }
     }
 }

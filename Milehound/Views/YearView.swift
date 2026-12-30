@@ -146,7 +146,7 @@ struct YearView: View {
             .navigationTitle(L10n.tabYear)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear(perform: handleYearAppear)
-            .onStoreSave(perform: handleYearStoreSave)
+            .onStoreSave(ignoresRecordingBatches: true, perform: handleYearStoreSave)
             .onDisappear {
                 yearAwardsRefreshTask?.cancel()
                 RecapCardExpandPresenter.shared.dismissImmediately()

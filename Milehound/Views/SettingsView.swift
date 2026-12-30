@@ -41,7 +41,7 @@ struct SettingsView: View {
     @Environment(GeocodingRetryService.self) private var geocodingRetryService
     @Environment(AppLockService.self) private var appLockService
     @Query private var places: [SavedPlace]
-    @Query(sort: \Trip.startedAt, order: .reverse) private var trips: [Trip]
+    // Deliberately no `@Query` for trips: only an export needs them, and it reads them itself.
     @Query(sort: \VehicleProfile.name) private var vehicles: [VehicleProfile]
     @Bindable private var settings = AppSettings.shared
 
@@ -396,19 +396,6 @@ struct SettingsView: View {
                 Link(L10n.settingsPrivacyPolicy, destination: SupportMail.privacyPolicyURL)
                     .accessibilityIdentifier("settings.privacyPolicy")
                     .glassRow(position: .middle)
-                NavigationLink {
-                    AcknowledgementsView()
-                        .sideColumnDetailBack()
-                } label: {
-                    HStack {
-                        Text(L10n.settingsAcknowledgements)
-                        Spacer(minLength: 8)
-                        GlassDisclosureChevron()
-                    }
-                }
-                .glassHidesNavigationLinkIndicator()
-                .accessibilityIdentifier("settings.acknowledgements")
-                .glassRow(position: .middle)
                 Text(L10n.settingsAboutPrivacy)
                     .font(.footnote)
                     .glassSecondaryInk()
@@ -640,7 +627,6 @@ struct SettingsView: View {
         guard !isExporting else { return }
 
         isExporting = true
-        let completed = trips.filter { $0.endedAt != nil }
         let blurCoordinates = settings.blurExportCoordinates
         let privacyRadius = settings.privacyRadiusMeters
         let savedPlaces = places
@@ -648,14 +634,13 @@ struct SettingsView: View {
             .appendingPathComponent("milehound-export.\(format.fileExtension)")
 
         Task { @MainActor in
-            let snapshots = ExportService.snapshots(
-                from: completed,
-                blurCoordinates: blurCoordinates,
-                places: savedPlaces,
-                privacyRadius: privacyRadius
-            )
-
             do {
+                let snapshots = ExportService.snapshots(
+                    from: try TripStore.completedNewestFirst(from: modelContext),
+                    blurCoordinates: blurCoordinates,
+                    places: savedPlaces,
+                    privacyRadius: privacyRadius
+                )
                 try await Task.detached(priority: .userInitiated) {
                     try ExportService.write(
                         snapshots: snapshots,

@@ -66,6 +66,55 @@ enum TravelJournalPage {
     }
 }
 
+/// Trips offered by the travel editor: the draft's own trips plus one page of the free ones.
+enum TravelJournalTripPage {
+    static let pageSize = 50
+
+    /// - Parameters:
+    ///   - pinnedIDs: Trips the draft opened with. Always loaded, however old, and kept out of the
+    ///     page so every page adds rows.
+    ///   - limit: How many other trips to read. Trips of another travel are left out.
+    static func fetch(
+        journalID: UUID?,
+        pinnedIDs: Set<UUID>,
+        limit: Int,
+        in context: ModelContext
+    ) throws -> (trips: [Trip], hasMore: Bool) {
+        let pinned = Array(pinnedIDs)
+        let unset: UUID? = nil
+        var descriptor = FetchDescriptor<Trip>(
+            predicate: #Predicate<Trip> { trip in
+                trip.endedAt != nil
+                    && (trip.journalID == unset || trip.journalID == journalID)
+                    && !pinned.contains(trip.id)
+            },
+            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = limit + 1
+        let page = try context.fetch(descriptor)
+        let trips = try completed(ids: pinnedIDs, in: context) + page.prefix(limit)
+        return (trips.sorted { $0.startedAt > $1.startedAt }, page.count > limit)
+    }
+
+    /// Finished trips with these IDs, newest first. Saving reads through this, so a selected trip
+    /// counts even when its page is not loaded.
+    static func completed(ids: Set<UUID>, in context: ModelContext) throws -> [Trip] {
+        guard !ids.isEmpty else { return [] }
+        return try context.fetch(TripListPage.descriptor(forIDs: ids))
+            .filter { $0.endedAt != nil }
+            .reversed()
+    }
+
+    /// Selected trips first; `trips` keeps its order inside each group.
+    static func rows(from trips: [Trip], selectedIDs: Set<UUID>, journalID: UUID?) -> [Trip] {
+        let selected = trips.filter { selectedIDs.contains($0.id) }
+        let unselected = trips.filter {
+            !selectedIDs.contains($0.id) && ($0.journalID == nil || $0.journalID == journalID)
+        }
+        return selected + unselected
+    }
+}
+
 /// Case-, diacritic-, and Turkish-i-insensitive folding for substring search.
 enum SearchFolding {
     static func fold(_ string: String) -> String {

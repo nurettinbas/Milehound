@@ -59,8 +59,24 @@ final class BundleBrandAssetTests: XCTestCase {
     func testRecordingStopSoundIsCompactAACInCAF() throws {
         try assertRecordingCue(
             resource: "trip_stop",
-            expectedDuration: 1.65
+            expectedDuration: 1.40
         )
+    }
+
+    /// The cue used to be closed when its buffer was read, which silenced the stop sound.
+    func testRecordingCuesPlayToTheirEnd() throws {
+        for (resource, duration) in [("trip_start", 1.90), ("trip_stop", 1.40)] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: resource, withExtension: "caf"))
+            let clip = CueClip()
+            XCTAssertTrue(clip.open(url: url))
+            let finished = expectation(description: resource)
+            clip.onFinished = { finished.fulfill() }
+            let startedAt = Date()
+            XCTAssertTrue(clip.start())
+            wait(for: [finished], timeout: 10)
+            XCTAssertGreaterThan(Date().timeIntervalSince(startedAt), duration * 0.8, resource)
+            clip.shutdown()
+        }
     }
 
     private func assertRecordingCue(resource: String, expectedDuration: TimeInterval) throws {

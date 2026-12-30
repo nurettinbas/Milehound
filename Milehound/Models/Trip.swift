@@ -42,6 +42,9 @@ final class Trip {
     var fuelTransientVolume: Double?
     var fuelColdStartVolume: Double?
     var fuelTrafficScore: Double?
+    /// Vehicle bias already inside `dynamicFuelVolume`. `nil` on trips estimated before schema V28;
+    /// `VehicleFuelCalibration.legacyTripBias` stands in for those.
+    var fuelCalibrationBias: Double?
     var isRouteMatched: Bool
     var matchedDistanceMeters: Double?
     var startPlaceName: String?

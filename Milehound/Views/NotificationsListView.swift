@@ -7,7 +7,6 @@ struct NotificationsListView: View {
     @Environment(TripRecordingService.self) private var recordingService
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shellPalette) private var shellPalette
-    @Query(sort: \Trip.startedAt, order: .reverse) private var trips: [Trip]
     @Query private var vehicles: [VehicleProfile]
     @Query private var schedules: [VehicleSchedule]
     @Query(sort: \UserCategory.sortOrder) private var categories: [UserCategory]
@@ -16,6 +15,8 @@ struct NotificationsListView: View {
     @Environment(\.milehoundLayout) private var layout
     @State private var roadVehiclePhoto: UIImage?
     @State private var selectedNotificationID: UUID?
+    /// Only the trips the inbox points at, read by ID. The library is never loaded here.
+    @State private var tripsByID: [UUID: Trip] = [:]
 
     var body: some View {
         inboxRoot
@@ -50,11 +51,16 @@ struct NotificationsListView: View {
             }
             .onAppear {
                 store.reload()
+                reloadTrips()
                 if selectedNotificationID == nil {
                     selectedNotificationID = store.items.first?.id
                 }
             }
+            .onStoreSave(ignoresRecordingBatches: true) {
+                reloadTrips()
+            }
             .onChange(of: store.items.map(\.id)) { _, ids in
+                reloadTrips()
                 guard let selectedNotificationID, !ids.contains(selectedNotificationID) else { return }
                 self.selectedNotificationID = ids.first
             }
@@ -538,18 +544,18 @@ struct NotificationsListView: View {
     }
 
     private func resolvedTrip(for item: StoredAppNotification) -> Trip? {
-        guard let tripID = item.tripID else { return nil }
-        if let match = trips.first(where: { $0.id == tripID }) {
-            return match
+        item.tripID.flatMap { tripsByID[$0] }
+    }
+
+    /// One read for the whole inbox, so rows never fetch from `body`.
+    private func reloadTrips() {
+        let ids = Set(store.items.compactMap(\.tripID))
+        guard !ids.isEmpty else {
+            tripsByID = [:]
+            return
         }
-        let targetID = tripID
-        var descriptor = FetchDescriptor<Trip>(
-            predicate: #Predicate<Trip> { trip in
-                trip.id == targetID
-            }
-        )
-        descriptor.fetchLimit = 1
-        return try? modelContext.fetch(descriptor).first
+        let trips = (try? modelContext.fetch(TripListPage.descriptor(forIDs: ids))) ?? []
+        tripsByID = Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }
 

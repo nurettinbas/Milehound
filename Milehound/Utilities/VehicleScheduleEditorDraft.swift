@@ -89,6 +89,8 @@ struct VehicleExpenseEditorDraft: Equatable {
     /// Fuel only: litres typed or read from the pump receipt. Empty = unknown.
     var fuelVolumeText: String = ""
     var isFullTank: Bool = false
+    /// Litres the last receipt filled in. A newer receipt may replace them; typed litres stay.
+    private var scannedFuelVolumeText: String?
     /// Receipt shown in the form. May be a fresh file that is not saved to any expense yet.
     private(set) var receiptFileName: String?
     /// Receipt the expense had when the form opened.
@@ -149,10 +151,15 @@ struct VehicleExpenseEditorDraft: Equatable {
         litres.formatted(.number.precision(.fractionLength(0...2)).grouping(.never).locale(DateFormatters.currentLocale))
     }
 
+    var hasTypedFuelVolume: Bool {
+        !fuelVolumeText.isEmpty && fuelVolumeText != scannedFuelVolumeText
+    }
+
     /// Confirmed pump receipt: litres fill the field only when the user has not typed one.
     mutating func applyScannedFuel(_ fields: ReceiptFuelFields) {
-        guard category == .fuel, let litres = fields.litres, fuelVolumeText.isEmpty else { return }
+        guard category == .fuel, let litres = fields.litres, !hasTypedFuelVolume else { return }
         fuelVolumeText = Self.volumeText(litres)
+        scannedFuelVolumeText = fuelVolumeText
     }
 
     // MARK: - Receipt
@@ -221,7 +228,8 @@ struct VehicleExpenseEditorDraft: Equatable {
         return saved
     }
 
-    /// Writes litres and the full-tank flag, then re-learns the vehicle's fuel calibration off the main actor.
+    /// Writes litres and the full-tank flag, then re-learns the vehicle's fuel calibration in the background.
+    /// Finished trips keep their estimates.
     @MainActor
     private func applyFuelFields(to expense: VehicleExpense, in context: ModelContext) throws {
         let volume = fuelVolume
